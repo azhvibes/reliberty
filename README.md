@@ -78,15 +78,20 @@ layout.
 
 ### With reliberty-builder (Linux x64, Windows x64)
 
-1. Download the engine bundle for your system from the releases and unpack it.
-2. Start `reliberty-builder` (`reliberty-builder.exe` on Windows).
+1. Download reliberty-builder for your system from the
+   [releases](https://github.com/azhvibes/reliberty/releases): one file,
+   `reliberty-builder-<version>-linux-x86_64.AppImage` or `…-windows-x64.exe`.
+2. Start it. On Linux, make the AppImage executable first (`chmod +x`, or in the file's
+   properties). On Windows, the first start unpacks it (a few seconds), and the file is not
+   signed, so SmartScreen may ask: "More info", then "Run anyway".
 3. Choose the folder with the game files and an install folder, then **Build**. It takes about
    2-3 minutes on a recent 8-core machine and needs about 3 GB (plus the game files, if you copy
    them).
 4. **Play**.
 
 Linux needs glibc 2.38 or newer, Windows needs Windows 10 1903 or newer, and both a Vulkan 1.2
-GPU. `reliberty-builder-cli` does the same from the command line. Details:
+GPU. The command line does the same: `reliberty-builder-….AppImage --cli`, or on Windows
+`reliberty-builder-cli.exe` in the unpacked folder. Details:
 [docs/builder.md](docs/builder.md).
 
 The built game contains code recompiled from your `default.xex`, so it is for you only: don't

@@ -1,0 +1,131 @@
+# Engine bundles for reliberty-builder (docs/builder.md), built on the self-hosted arm64 runner
+# (label k3s; Docker-in-Docker, no podman). The x64 and Windows bundles are cross-built there
+# (tools/build/container-build.sh); linux-arm64 bundles are not built yet (issue #72). Each job
+# also packs the release file (an AppImage, the self-extracting exe); a v* tag puts both into a
+# draft release (docs/builder.md "Releases").
+#
+# The runner is self-hosted and the repository public: never add pull_request triggers here.
+name: Builder bundles
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Delete the previous build directories first
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  # The build images (tools/build/build.sh, RELIBERTY_IMAGE_REGISTRY): pulled when the
+  # Containerfiles have not changed, built and pushed once when they have.
+  packages: write
+
+# One runner, ~3 GB of memory: one build at a time, the newest push wins.
+concurrency:
+  group: bundles-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    runs-on: [self-hosted, k3s]
+    timeout-minutes: 720
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        preset: [linux-x64-prod, windows-x64-prod]
+    env:
+      # Compiles at a time; see "Memory" in docs/building.md.
+      JOBS: 2
+      CONTAINER_ENGINE: docker
+      BUNDLE_ARCHIVE: 1
+      RELIBERTY_IMAGE_REGISTRY: ghcr.io/azhvibes
+      RELIBERTY_IMAGE_PUSH: 1
+      # ~5 GB per image and Containerfile version on the runner.
+      RELIBERTY_PRUNE_IMAGES: 1
+      # A tag names the release files and goes into the bundles' manifest; otherwise the commit.
+      RELIBERTY_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          # The runner keeps its work directory (and Docker its images) between jobs: build/
+          # carries over, and an unchanged engine is not compiled again, unless clean is set.
+          clean: false
+
+      - name: Clean
+        if: inputs.clean
+        run: rm -rf build
+
+      - name: Log in to the image registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build the bundle
+        run: tools/build/build.sh ${{ matrix.preset }} --bundle
+
+      - name: Log out of the image registry
+        if: always()
+        run: docker logout ghcr.io
+
+      # The bundle as a folder archive, for testing.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.preset }}
+          path: |
+            build/${{ matrix.preset }}-bundle/reliberty-builder-*.tar.gz
+            build/${{ matrix.preset }}-bundle/reliberty-builder-*.zip
+          # Already compressed.
+          compression-level: 0
+          if-no-files-found: error
+
+      # What a release carries.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.preset }}
+          path: |
+            build/${{ matrix.preset }}-bundle/reliberty-builder-*.AppImage
+            build/${{ matrix.preset }}-bundle/reliberty-builder-*.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  # A draft release for a v* tag, on a GitHub-hosted runner: the self-hosted one never holds a
+  # token that can write to the repository. Publish it by hand after a check.
+  release:
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum reliberty-builder-* > SHA256SUMS
+          cat SHA256SUMS
+          body="Linux x86_64: the .AppImage (make it executable, then run it). Windows x64: the .exe (the first start unpacks it, a few seconds). Both build the game from your copy of GTA IV (Xbox 360); see docs/builder.md."
+          release=$(jq -n --arg tag "$TAG" --arg body "$body" \
+              '{tag_name: $tag, name: $tag, body: $body, draft: true, prerelease: ($tag | test("-")), generate_release_notes: true}' |
+            curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+              "$API/releases" -d @-)
+          upload=$(jq -r .upload_url <<<"$release" | sed 's/{.*}//')
+          for file in reliberty-builder-* SHA256SUMS; do
+            curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+              --data-binary @"$file" "$upload?name=$file" > /dev/null
+            echo "uploaded $file"
+          done
+          echo "Draft: $(jq -r .html_url <<<"$release")"

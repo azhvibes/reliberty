@@ -1,10 +1,15 @@
 # Building
 
-Everything builds inside podman containers (`tools/build/Containerfile`: Ubuntu 24.04, amd64 host
-tools plus arm64 target libraries; `Containerfile.x64` adds the amd64 libraries). The host only
-needs podman; the images are built on first use (a few GB, ~15 minutes). They are tagged with a
-hash of their Containerfiles (`localhost/reliberty-cross:<hash>`), so changing a Containerfile
-builds a new image and other branches keep theirs; remove old tags with `podman rmi`.
+Everything builds inside podman containers (`tools/build/Containerfile`: Ubuntu 24.04, host tools
+for the machine's architecture plus arm64 target libraries; `Containerfile.x64` adds the amd64
+libraries). The host only needs podman (or docker: `CONTAINER_ENGINE=docker`, the default when
+podman is missing); the images are built on first use (a few GB, ~15 minutes). They are tagged
+with a hash of their Containerfiles (`localhost/reliberty-cross:<hash>`), so changing a Containerfile
+builds a new image and other branches keep theirs; remove old tags with `podman rmi`. With
+`RELIBERTY_IMAGE_REGISTRY` set (CI: `ghcr.io/azhvibes`), a missing image is first pulled from
+`<registry>/reliberty-cross:<hash>-<amd64|arm64>` (`reliberty-x64` likewise; the images differ per
+machine architecture), and `RELIBERTY_IMAGE_PUSH=1` pushes one built locally.
+`RELIBERTY_PRUNE_IMAGES=1` (CI) removes the images' other tags (~5 GB each).
 
 Every preset is compiled with one LLVM: [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)'s
 Linux-hosted release (LLVM 23.1.5, in `/opt/llvm-mingw`, first in `PATH`). It targets Linux x64,
@@ -102,3 +107,32 @@ test/       replays and test runners
 gamefiles/  your game (gitignored)
 build/      everything generated (gitignored)
 ```
+
+## aarch64 machines and CI
+
+The images also build on an aarch64 machine (the CI runner, a Raspberry Pi 5), which builds only
+the `linux-x64` and `windows-x64` bundles (`--bundle`). There the cross image has the aarch64
+llvm-mingw in `/opt/llvm-mingw` and the x86_64 one in `/opt/llvm-mingw-linux-x64`, which the x64
+bundle ships (`make_bundle.py --ship-toolchain`). The bundle's tools are cross-compiled for x64
+(`build/host-tools-linux-x64`); only `file_to_c` and `svg_to_ico` are built natively. dxc has no
+Linux arm64 build, so the engine's shaders are compiled by the x86_64 `dxc-linux` under
+`qemu-x86_64-static`. vcpkg (no packages in `vcpkg.json`, and no Linux arm64 vcpkg-tool) is skipped:
+the preset's toolchain file is used directly. The game itself (stages 1a and 1b, which run
+XenosRecomp with dxc) and the arm64 bundle are not built there yet.
+
+`.github/workflows/bundles.yml` builds the `linux-x64-prod` and `windows-x64-prod` bundles on the
+runner (label `k3s`, Docker in Docker) for every push to `main`, every `v*` tag, and on demand
+(Actions, "Builder bundles", Run workflow; "clean" deletes `build/` first). `BUNDLE_ARCHIVE=1`
+packs each one for download (`build/<preset>-bundle/reliberty-builder-<os>-<arch>-<commit>.tar.gz`,
+`.zip` for Windows) and as the release file (the AppImage or the self-extracting exe;
+[builder.md](builder.md#releases)). The run keeps both as artifacts; a `v*` tag also makes a draft
+release of the release files. The runner keeps `build/` between runs, so an unchanged engine is not
+compiled again. The build images come from the registry: the first run after a Containerfile change
+builds and pushes them (~7 min on the runner), later ones, also on a new runner pod, pull them. The
+workflow must never run for pull requests: the runner is self-hosted and the repository public.
+
+Memory: the largest compile of a bundle build peaks at ~500 MB (measured on the x64 bundle; nothing
+is linked with LTO there, the engine stays bitcode archives). The workflow runs `JOBS=2`, so the
+build containers need ~1 GB plus ~0.5 GB for docker, ninja and the image's tools: the runner's
+Docker daemon (whose containers share its memory limit) needs a limit of at least 2 GB; `JOBS=3`
+needs ~2.5 GB.

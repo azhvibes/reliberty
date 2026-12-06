@@ -136,7 +136,32 @@ Steps (`tools/builder/builder.cpp`; each tool's output goes to `.reliberty-build
 Steps whose inputs have not changed are skipped when `.reliberty-build` is still there: kept with
 `--keep-work`, or left by a build that failed or was cancelled.
 
+## Releases
+
+A release is one file per system, packed from the bundle by `container-build.sh --bundle` with
+`BUNDLE_ARCHIVE=1`:
+
+- `reliberty-builder-<version>-linux-x86_64.AppImage` (`tools/build/make_appimage.sh`): the bundle
+  as the AppDir, a squashfs behind the AppImage type-2 runtime. Mounted, it is the read-only
+  bundle folder the builder already expects. `AppRun` starts the window; `--cli` as the first
+  argument starts `reliberty-builder-cli` with the rest. It needs FUSE, as every AppImage;
+  `--appimage-extract-and-run` works without it.
+- `reliberty-builder-<version>-windows-x64.exe`: the window (`reliberty-builder-packed`) with the
+  bundle as a resource (`bundle.tar.zst`: ustar, zstd). The first start unpacks it into
+  `%LOCALAPPDATA%\reliberty\builder\<id>`, `<id>` being the start of the archive's SHA-1
+  (`gui/payload.cpp`; the window shows "Unpacking" meanwhile), and later starts use it. A new
+  release unpacks next to it and removes the old folders. `reliberty-builder-cli.exe` is in that
+  folder. `--bundle` still points the exe at another bundle.
+
+Neither file is signed: Windows SmartScreen asks before the first start.
+
+`.github/workflows/bundles.yml` builds both for every push to `main` (artifacts named after the
+commit). A `v*` tag names them after the tag (`RELIBERTY_VERSION`, also the manifest's `commit`)
+and a job on a GitHub-hosted runner creates a **draft** release with both files and `SHA256SUMS`
+(a tag with a `-`, such as `v0.2.0-rc.1`, as a pre-release): check it, then publish it by hand.
+The folder archives (`.tar.gz`, `.zip`) stay CI artifacts.
+
 ## Not yet (issue #72)
 
-- Linux arm64 bundles.
-- Release archives from CI.
+- Linux arm64 bundles and AppImage (the image already has the aarch64 runtime).
+- Signing the Windows exe; an update check.

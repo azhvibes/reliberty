@@ -1,19 +1,26 @@
-# reliberty build environment: x86_64 host tools + arm64 (aarch64) target libraries, and the one
+# reliberty build environment: host tools for the machine it runs on (x86_64, or aarch64 for the
+# CI runner, which builds bundles only), the other architecture's target libraries, and the one
 # LLVM every preset uses (llvm-mingw: Linux x64/arm64 and Windows x64; reliberty-builder ships it).
 # Ubuntu 24.04: glibc 2.39 runs on Fedora 40+ (ArmadaOS).
 FROM docker.io/library/ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Restrict the default sources to amd64 and add ports.ubuntu.com for arm64.
-RUN sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources && \
-    printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main restricted universe multiverse\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
-        > /etc/apt/sources.list.d/ubuntu-ports.sources && \
-    dpkg --add-architecture arm64 && apt-get update
+# amd64 packages come from archive.ubuntu.com, arm64 ones from ports.ubuntu.com: restrict the
+# default sources to the image's own architecture and add the other mirror for the other one.
+RUN native=$(dpkg --print-architecture) && \
+    case "$native" in amd64) foreign=arm64 ;; arm64) foreign=amd64 ;; *) exit 1 ;; esac && \
+    sed -i "/^Types:/a Architectures: $native" /etc/apt/sources.list.d/ubuntu.sources && \
+    if [ "$foreign" = arm64 ]; then \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main restricted universe multiverse\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'; \
+    else \
+        printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble noble-updates\nComponents: main restricted universe multiverse\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu\nSuites: noble-security\nComponents: main restricted universe multiverse\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'; \
+    fi > /etc/apt/sources.list.d/ubuntu-foreign.sources && \
+    dpkg --add-architecture "$foreign" && apt-get update
 
 # Every install runs apt-get update itself: a cached update layer goes stale while a changed
 # install step after it asks for package versions the mirrors no longer have.
-# Host (x86_64) build tools.
+# Host build tools (the image's architecture).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
         cmake ninja-build git curl ca-certificates zip unzip tar xz-utils \
@@ -21,19 +28,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libwayland-bin wayland-protocols file
 
 # LLVM: llvm-mingw's Linux-hosted release (clang, lld and the LLVM tools; it targets Linux as well as
-# Windows and may be redistributed). First in PATH: `clang`, `llvm-ar` etc. are these.
+# Windows and may be redistributed). First in PATH: `clang`, `llvm-ar` etc. are these. On an
+# aarch64 host the x86_64-hosted release goes to /opt/llvm-mingw-linux-x64 as well: the x64 bundle
+# ships it (container-build.sh).
 ARG LLVM_MINGW_VERSION=20261104
-ARG LLVM_MINGW_SHA=919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926
-RUN curl -fL --retry 3 -o /tmp/llvm-mingw.tar.xz \
-        "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64.tar.xz" \
-    && echo "${LLVM_MINGW_SHA}  /tmp/llvm-mingw.tar.xz" | sha256sum -c - \
-    && mkdir -p /opt/llvm-mingw \
-    && tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1 \
-    && rm /tmp/llvm-mingw.tar.xz
+ARG LLVM_MINGW_SHA_X86_64=919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926
+ARG LLVM_MINGW_SHA_AARCH64=595e95bdffabfc62559fe26e30bdfbccf277cbaed4902793555015ee47306b94
+RUN fetch() { \
+        curl -fL --retry 3 -o /tmp/llvm-mingw.tar.xz \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-$1.tar.xz" \
+        && echo "$2  /tmp/llvm-mingw.tar.xz" | sha256sum -c - \
+        && mkdir -p "$3" && tar -xJf /tmp/llvm-mingw.tar.xz -C "$3" --strip-components=1 \
+        && rm /tmp/llvm-mingw.tar.xz; } \
+    && case "$(uname -m)" in \
+        x86_64) fetch x86_64 "$LLVM_MINGW_SHA_X86_64" /opt/llvm-mingw ;; \
+        aarch64) fetch aarch64 "$LLVM_MINGW_SHA_AARCH64" /opt/llvm-mingw \
+            && fetch x86_64 "$LLVM_MINGW_SHA_X86_64" /opt/llvm-mingw-linux-x64 ;; \
+        *) exit 1 ;; \
+    esac
 ENV PATH=/opt/llvm-mingw/bin:$PATH
 RUN clang++ --version && ld.lld --version
 
-# Target (arm64) libraries / headers.
+# arm64 libraries / headers (the target of the linux-arm64 presets). qemu-user-static runs arm64
+# test binaries on an x86_64 host, and dxc (x86_64 only) on an aarch64 one.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libc6-dev:arm64 libstdc++-13-dev:arm64 libgcc-13-dev:arm64 linux-libc-dev:arm64 \
         libgtk-3-dev:arm64 libglib2.0-dev:arm64 libx11-dev:arm64 libxext-dev:arm64 \
@@ -44,17 +61,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libdbus-1-dev:arm64 libudev-dev:arm64 libdrm-dev:arm64 libgbm-dev:arm64 \
         libssl-dev:arm64 zlib1g-dev:arm64 \
         libc6:arm64 libstdc++6:arm64 qemu-user-static
+# The amd64 C, C++ and zlib runtimes for x86_64 dxc under qemu on an aarch64 host (installed
+# already on an x86_64 one).
+RUN apt-get update && apt-get install -y --no-install-recommends libc6:amd64 libstdc++6:amd64 zlib1g:amd64
 
 # toolchains/linux-clang.cmake selects lld via CMAKE_LINKER_TYPE, which needs CMake >= 3.29
 # (Ubuntu 24.04 ships 3.28). Install an official Kitware build; download to /tmp.
 ARG CMAKE_VERSION=3.31.6
-RUN curl -fL --retry 3 -o /tmp/cmake.tar.gz \
-        "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" && \
+RUN arch=$(uname -m) && curl -fL --retry 3 -o /tmp/cmake.tar.gz \
+        "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-${arch}.tar.gz" && \
     curl -fL --retry 3 -o /tmp/cmake.sha256 \
         "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-SHA-256.txt" && \
-    (cd /tmp && grep "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" cmake.sha256 | sed "s|cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz|cmake.tar.gz|" | sha256sum -c -) && \
+    (cd /tmp && grep "cmake-${CMAKE_VERSION}-linux-${arch}.tar.gz" cmake.sha256 | sed "s|cmake-${CMAKE_VERSION}-linux-${arch}.tar.gz|cmake.tar.gz|" | sha256sum -c -) && \
     tar -xzf /tmp/cmake.tar.gz -C /opt && \
-    ln -sf /opt/cmake-${CMAKE_VERSION}-linux-x86_64/bin/* /usr/local/bin/ && \
+    ln -sf /opt/cmake-${CMAKE_VERSION}-linux-${arch}/bin/* /usr/local/bin/ && \
     rm /tmp/cmake.tar.gz /tmp/cmake.sha256 && cmake --version
 
 ENV PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
@@ -73,3 +93,19 @@ RUN curl -fL --retry 3 -o /tmp/llvm-mingw-win.zip \
     && mkdir -p /tmp/llvm-mingw-win && unzip -q /tmp/llvm-mingw-win.zip -d /tmp/llvm-mingw-win \
     && mv /tmp/llvm-mingw-win/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-x86_64 /opt/llvm-mingw-win \
     && rm -rf /tmp/llvm-mingw-win.zip /tmp/llvm-mingw-win
+
+# Release packaging (issue #72): the Linux bundle as an AppImage (squashfs behind the AppImage
+# type-2 runtime, tools/build/make_appimage.sh; no appimagetool, which runs only on the target
+# architecture), the Windows bundle as tar.zst inside the self-extracting exe.
+ARG APPIMAGE_RUNTIME_VERSION=20251108
+ARG APPIMAGE_RUNTIME_SHA_X86_64=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+ARG APPIMAGE_RUNTIME_SHA_AARCH64=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+RUN apt-get update && apt-get install -y --no-install-recommends squashfs-tools zstd \
+    && mkdir -p /opt/appimage \
+    && for arch in x86_64 aarch64; do \
+        curl -fL --retry 3 -o /tmp/runtime-$arch \
+            "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-$arch" \
+            && mv /tmp/runtime-$arch /opt/appimage/ || exit 1; \
+    done \
+    && echo "${APPIMAGE_RUNTIME_SHA_X86_64}  /opt/appimage/runtime-x86_64" | sha256sum -c - \
+    && echo "${APPIMAGE_RUNTIME_SHA_AARCH64}  /opt/appimage/runtime-aarch64" | sha256sum -c -

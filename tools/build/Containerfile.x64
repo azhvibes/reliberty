@@ -1,14 +1,16 @@
-# Native x86_64 build of the same tree (for desktop testing, e.g. on RADV).
-# Adds the amd64 development libraries on top of the cross image.
+# The amd64 development libraries on top of the cross image: the linux-x64 presets' target (native
+# on an x86_64 host, e.g. for desktop testing on RADV; cross-compiled on an aarch64 one).
 ARG CROSS_IMAGE=localhost/reliberty-cross:latest
 FROM ${CROSS_IMAGE}
 
 # --force-overwrite: some amd64 -dev packages ship .gir files that differ from the arm64 copies.
+# libc6-dev, libstdc++ and libgcc come with build-essential on an x86_64 host only.
 RUN apt-get update && apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-overwrite \
-        libgtk-3-dev libglib2.0-dev libx11-dev libxext-dev \
-        libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev \
-        libxss-dev libxfixes-dev libxkbcommon-dev libwayland-dev \
-        libdecor-0-dev libegl-dev libgles-dev libvulkan-dev \
-        libasound2-dev libpulse-dev libpipewire-0.3-dev \
-        libdbus-1-dev libudev-dev libdrm-dev libgbm-dev \
-        libssl-dev zlib1g-dev
+        libc6-dev:amd64 libstdc++-13-dev:amd64 libgcc-13-dev:amd64 linux-libc-dev:amd64 \
+        libgtk-3-dev:amd64 libglib2.0-dev:amd64 libx11-dev:amd64 libxext-dev:amd64 \
+        libxrandr-dev:amd64 libxcursor-dev:amd64 libxi-dev:amd64 libxinerama-dev:amd64 \
+        libxss-dev:amd64 libxfixes-dev:amd64 libxkbcommon-dev:amd64 libwayland-dev:amd64 \
+        libdecor-0-dev:amd64 libegl-dev:amd64 libgles-dev:amd64 libvulkan-dev:amd64 \
+        libasound2-dev:amd64 libpulse-dev:amd64 libpipewire-0.3-dev:amd64 \
+        libdbus-1-dev:amd64 libudev-dev:amd64 libdrm-dev:amd64 libgbm-dev:amd64 \
+        libssl-dev:amd64 zlib1g-dev:amd64

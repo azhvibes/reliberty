@@ -30,8 +30,9 @@ if(RELIBERTY_BUILDER_GUI)
     set(SDL_GPU OFF CACHE BOOL "")
     add_subdirectory("${THIRDPARTY}/SDL" SDL EXCLUDE_FROM_ALL)
 
-    add_executable(reliberty-builder WIN32
-        gui/main.cpp
+    # The window's code, shared by reliberty-builder and the release's reliberty-builder-packed;
+    # main.cpp is compiled for each (RELIBERTY_BUILDER_PACKED).
+    add_library(reliberty_builder_gui OBJECT
         gui/render.cpp
         gui/svg.cpp
         gui/vulkan_check.cpp
@@ -41,18 +42,40 @@ if(RELIBERTY_BUILDER_GUI)
         "${THIRDPARTY}/imgui/imgui_widgets.cpp"
         "${THIRDPARTY}/imgui/backends/imgui_impl_sdl3.cpp"
         "${THIRDPARTY}/imgui/misc/cpp/imgui_stdlib.cpp")
-    target_include_directories(reliberty-builder PRIVATE
+    target_include_directories(reliberty_builder_gui PUBLIC
         "${THIRDPARTY}/imgui"
         "${THIRDPARTY}/SDL/src/video/khronos") # vulkan_core.h
-    target_compile_definitions(reliberty-builder PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS)
+    target_compile_definitions(reliberty_builder_gui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS)
     # The logos and the font are embedded with #embed (C23; clang allows it in C++). imgui 1.91.0
     # clears classes with memset.
-    target_compile_options(reliberty-builder PRIVATE -Wno-c23-extensions -Wno-nontrivial-memcall
+    target_compile_options(reliberty_builder_gui PUBLIC -Wno-c23-extensions -Wno-nontrivial-memcall
         "--embed-dir=${RELIBERTY_ROOT}/docs/logo" "--embed-dir=${THIRDPARTY}/imgui/misc/fonts")
-    target_link_libraries(reliberty-builder PRIVATE reliberty_builder_core SDL3::SDL3-static)
+    target_link_libraries(reliberty_builder_gui PUBLIC reliberty_builder_core SDL3::SDL3-static)
     if(WIN32 AND RELIBERTY_BUILDER_ICON)
         configure_file(gui/icon.rc.in "${CMAKE_CURRENT_BINARY_DIR}/icon.rc" @ONLY)
-        target_sources(reliberty-builder PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icon.rc")
         set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/icon.rc" PROPERTIES OBJECT_DEPENDS "${RELIBERTY_BUILDER_ICON}")
+    endif()
+
+    add_executable(reliberty-builder WIN32 gui/main.cpp)
+    target_link_libraries(reliberty-builder PRIVATE reliberty_builder_gui)
+    if(WIN32 AND RELIBERTY_BUILDER_ICON)
+        target_sources(reliberty-builder PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icon.rc")
+    endif()
+
+    # The release's single reliberty-builder.exe (docs/builder.md "Releases"): the window with the
+    # Windows engine bundle as a resource (bundle.tar.zst, written by container-build.sh after
+    # the bundle), unpacked on the first start (gui/payload.cpp).
+    set(RELIBERTY_BUILDER_PAYLOAD "" CACHE FILEPATH "Windows: the bundle archive reliberty-builder-packed carries")
+    if(WIN32 AND RELIBERTY_BUILDER_PAYLOAD)
+        file(TO_CMAKE_PATH "${RELIBERTY_BUILDER_PAYLOAD}" RELIBERTY_BUILDER_PAYLOAD_PATH)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/payload.rc" "BUNDLE RCDATA \"${RELIBERTY_BUILDER_PAYLOAD_PATH}\"\n")
+        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/payload.rc" PROPERTIES OBJECT_DEPENDS "${RELIBERTY_BUILDER_PAYLOAD}")
+        add_executable(reliberty-builder-packed WIN32 gui/main.cpp gui/payload.cpp "${CMAKE_CURRENT_BINARY_DIR}/payload.rc")
+        target_compile_definitions(reliberty-builder-packed PRIVATE RELIBERTY_BUILDER_PACKED)
+        target_include_directories(reliberty-builder-packed PRIVATE "${RELIBERTY_ROOT}/tools/XenonRecomp/thirdparty/TinySHA1")
+        target_link_libraries(reliberty-builder-packed PRIVATE reliberty_builder_gui libzstd_static)
+        if(RELIBERTY_BUILDER_ICON)
+            target_sources(reliberty-builder-packed PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icon.rc")
+        endif()
     endif()
 endif()

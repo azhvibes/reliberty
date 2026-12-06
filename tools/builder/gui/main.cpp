@@ -7,6 +7,9 @@
 // The options fill in the form. For tests: --start builds at once, and --screenshots <folder>
 // draws offscreen (no window is shown) and saves a PNG whenever the screen changes and every few
 // seconds while building, then quits when the build ends.
+//
+// The release's single reliberty-builder.exe (RELIBERTY_BUILDER_PACKED) carries its bundle and
+// unpacks it on the first start (payload.cpp); --bundle still points it at another one.
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
@@ -17,6 +20,9 @@
 #include <misc/cpp/imgui_stdlib.h>
 
 #include "builder.h"
+#ifdef RELIBERTY_BUILDER_PACKED
+#include "payload.h"
+#endif
 #include "process.h"
 #include "render.h"
 #include "svg.h"
@@ -288,6 +294,7 @@ namespace
 
     enum class Screen
     {
+        Unpacking, // the release exe's first start (payload.h)
         Setup,
         Building,
         Finished,
@@ -308,6 +315,7 @@ namespace
         void ApplyScale();
         void Frame();
         void Header();
+        void UnpackingScreen();
         void SetupScreen();
         void BuildingScreen();
         void FinishedScreen();
@@ -335,6 +343,9 @@ namespace
         bool m_quit = false;
 
         fs::path m_bundle;
+        bool m_bundleGiven = false; // --bundle
+        std::future<fs::path> m_unpack;
+        std::string m_unpackError;
         std::string m_gameFiles, m_output;
         Builder::GameFilesMode m_mode = Builder::GameFilesMode::Link;
         int m_jobs = 0;
@@ -434,6 +445,13 @@ namespace
             test |= std::string_view(argv[i]) == "--screenshots";
         LoadSettings(!test);
         ParseArguments(argc, argv);
+#ifdef RELIBERTY_BUILDER_PACKED
+        if (!m_bundleGiven)
+        {
+            m_screen = Screen::Unpacking;
+            m_unpack = std::async(std::launch::async, [this] { return Payload::Extract(m_unpackError); });
+        }
+#endif
         m_vulkanFuture = std::async(std::launch::async, VulkanCheck::Run);
 
         SDL_SetHint(SDL_HINT_APP_ID, "reliberty-builder");
@@ -500,7 +518,10 @@ namespace
             else if (arg == "--output" && hasValue)
                 m_output = argv[++i];
             else if (arg == "--bundle" && hasValue)
+            {
                 m_bundle = StringPath(argv[++i]);
+                m_bundleGiven = true;
+            }
             else if (arg == "--copy-game-files")
                 m_mode = Builder::GameFilesMode::Copy;
             else if (arg == "--start")
@@ -652,7 +673,7 @@ namespace
             SDL_Event event;
             // Idle on the setup screen until something happens; redraw continuously while
             // building (progress) or while a check is running (its spinner).
-            const bool animate = m_screen == Screen::Building || m_gameCheck.Busy() || !m_vulkan || !m_screenshots.empty();
+            const bool animate = m_screen == Screen::Building || m_screen == Screen::Unpacking || m_gameCheck.Busy() || !m_vulkan || !m_screenshots.empty();
             if (!animate && SDL_WaitEventTimeout(&event, 500))
                 SDL_PushEvent(&event);
             while (SDL_PollEvent(&event))
@@ -711,6 +732,17 @@ namespace
         }
         if (m_workerDone)
             FinishBuild();
+        if (m_unpack.valid() && m_unpack.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            m_bundle = m_unpack.get();
+            if (m_bundle.empty())
+            {
+                m_error = "Could not unpack the builder: " + m_unpackError;
+                m_screen = Screen::Failed;
+            }
+            else
+                m_screen = Screen::Setup;
+        }
 
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -724,6 +756,7 @@ namespace
         m_drawnScreen = m_screen;
         switch (m_screen)
         {
+        case Screen::Unpacking: UnpackingScreen(); break;
         case Screen::Setup: SetupScreen(); break;
         case Screen::Building: BuildingScreen(); break;
         case Screen::Finished: FinishedScreen(); break;
@@ -887,6 +920,11 @@ namespace
         }
         if (!SDL_OpenURL(url.c_str()))
             SDL_Log("open %s: %s", url.c_str(), SDL_GetError());
+    }
+
+    void App::UnpackingScreen()
+    {
+        StatusLine(0, "Unpacking the builder (only on its first start)");
     }
 
     void App::SetupScreen()
@@ -1245,7 +1283,7 @@ namespace
         SDL_Surface* surface = SDL_RenderReadPixels(m_renderer, nullptr);
         if (surface == nullptr)
             return;
-        static const char* names[] = { "setup", "building", "finished", "failed" };
+        static const char* names[] = { "unpacking", "setup", "building", "finished", "failed" };
         std::error_code ec;
         fs::create_directories(m_screenshots, ec);
         char name[64];

@@ -14,6 +14,10 @@ if(NOT _RELIBERTY_WINDOWS_MINGW)
     set(CMAKE_C_COMPILER "${LLVM_MINGW_DIR}/bin/${_TRIPLE}-clang")
     set(CMAKE_CXX_COMPILER "${LLVM_MINGW_DIR}/bin/${_TRIPLE}-clang++")
     set(CMAKE_RC_COMPILER "${LLVM_MINGW_DIR}/bin/${_TRIPLE}-windres")
+    # The wrappers imply the target, but CMake's C++ dependency scan (clang-scan-deps) does not see
+    # it: on an aarch64 machine it then scanned for aarch64 and rejected -march=sandybridge.
+    set(CMAKE_C_COMPILER_TARGET ${_TRIPLE})
+    set(CMAKE_CXX_COMPILER_TARGET ${_TRIPLE})
     set(CMAKE_AR "${LLVM_MINGW_DIR}/bin/llvm-ar")
     set(CMAKE_RANLIB "${LLVM_MINGW_DIR}/bin/llvm-ranlib")
 

@@ -25,6 +25,9 @@ A Windows bundle (issue #90) ships llvm-mingw's Windows-hosted release of the sa
 (--windows-toolchain) instead: it is self-contained (mingw-w64 headers and libraries, libc++), so
 there is no sysroot. Of its headers only those the generated code includes (-M) are kept; the
 x86_64 libraries are kept whole.
+
+A Linux x64 bundle built on an aarch64 machine (the CI runner) ships the x86_64-hosted release of
+the build's LLVM (--ship-toolchain); the probes run the build's own clang with the same target.
 """
 import argparse
 import json
@@ -33,6 +36,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
+import zipfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--build", required=True, help="the RELIBERTY_ENGINE_BUNDLE build directory")
@@ -42,6 +47,9 @@ parser.add_argument("--host-bin", required=True, help="XenonRecomp, XenosRecomp,
 parser.add_argument("--dxc", required=True, help="XenosRecomp's dxc-bin directory")
 parser.add_argument("--src", required=True, help="the repository")
 parser.add_argument("--toolchain", help="the LLVM to ship (llvm-mingw's Linux-hosted one); the build used it")
+parser.add_argument("--ship-toolchain", help="the same LLVM release hosted on the bundle's machine, if the build's is not")
+parser.add_argument("--archive", action="store_true",
+                    help="also pack the bundle for download next to --out: reliberty-builder-<os>-<arch>-<commit>.zip (Windows) or .tar.gz")
 parser.add_argument("--windows-toolchain", help="llvm-mingw's Windows-hosted release of the same version (Windows presets)")
 args = parser.parse_args()
 
@@ -243,12 +251,13 @@ if toolchain and windows:
         copy(source, os.path.join("toolchain", relative))
     print(f"make_bundle.py: Windows toolchain: {len(shipped)} files ({headers} headers)")
 elif toolchain:
+    shipped_toolchain = os.path.abspath(args.ship_toolchain) if args.ship_toolchain else toolchain
     for name in ("clang-23", "lld", "llvm-ar"):
-        copy(os.path.join(toolchain, "bin", name), os.path.join("toolchain/bin", name))
+        copy(os.path.join(shipped_toolchain, "bin", name), os.path.join("toolchain/bin", name))
     for link, target in (("clang", "clang-23"), ("clang++", "clang-23"), ("ld.lld", "lld")):
         os.symlink(target, os.path.join(out, "toolchain/bin", link))
     for name in ("libLLVM.so.23.1", "libclang-cpp.so.23.1"):
-        copy(os.path.join(toolchain, "lib", name), os.path.join("toolchain/lib", name))
+        copy(os.path.join(shipped_toolchain, "lib", name), os.path.join("toolchain/lib", name))
     resource = os.path.join(toolchain, "lib/clang/23/include")
     for root, _, files in os.walk(resource):
         for name in files:
@@ -286,7 +295,8 @@ elif toolchain:
         fail("the link trace did not list libc.so:\n" + trace.stdout[-2000:] + trace.stderr[-2000:])
 
     # clang looks for GCC's installation (C++ headers, startup files) by its crtbegin*.o.
-    gcc = subprocess.run(compile_args[:1] + ["-print-libgcc-file-name"], check=True, capture_output=True, text=True).stdout.strip()
+    target = [a for a in compile_args if a.startswith("--target=")]
+    gcc = subprocess.run(compile_args[:1] + target + ["-print-libgcc-file-name"], check=True, capture_output=True, text=True).stdout.strip()
     gcc_dir = os.path.dirname(gcc)
     for name in os.listdir(gcc_dir):
         if name.startswith("crt") and name.endswith(".o"):
@@ -320,7 +330,13 @@ copy(os.path.join(src, "recomp/config/ppc_config.h"), "include/ppc/ppc_config.h"
 
 xex_sha1 = [line.strip() for line in open(os.path.join(src, "recomp/config/supported-xex.txt"))
             if line.strip() and not line.startswith("#")]
-commit = subprocess.run(["git", "-C", src, "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
+# The release's tag in CI (RELIBERTY_VERSION, e.g. v0.1.0), otherwise the commit.
+commit = os.environ.get("RELIBERTY_VERSION", "")
+if not commit:
+    commit = subprocess.run(["git", "-C", src, "describe", "--always"], capture_output=True, text=True).stdout.strip()
+    # The build's own patches leave the submodules modified (tools/patches/apply.sh): not "dirty".
+    if subprocess.run(["git", "-C", src, "diff", "--quiet", "--ignore-submodules", "HEAD"]).returncode == 1:
+        commit += "-dirty"
 
 
 def toml_array(items):
@@ -357,3 +373,24 @@ open(os.path.join(out, "manifest.toml"), "w").write(manifest)
 
 size = sum(os.path.getsize(os.path.join(root, name)) for root, _, files in os.walk(out) for name in files)
 print(f"make_bundle.py: {out} ({size / 1e6:.0f} MB, {len(libraries)} archives)")
+
+if args.archive:
+    # One folder inside, named like the archive without the commit; tar keeps the toolchain's links
+    # and the tools' executable bits, which zip does not (Windows needs neither).
+    name = "reliberty-builder-" + args.preset.rsplit("-", 1)[0]
+    base = os.path.join(os.path.dirname(out), f"{name}-{commit}")
+    for old in os.listdir(os.path.dirname(out)):
+        if old.startswith("reliberty-builder-") and old.endswith((".zip", ".tar.gz")):
+            os.remove(os.path.join(os.path.dirname(out), old))
+    if windows:
+        with zipfile.ZipFile(base + ".zip", "w", zipfile.ZIP_DEFLATED) as archive:
+            for root, _, files in os.walk(out):
+                for file in files:
+                    path = os.path.join(root, file)
+                    archive.write(path, os.path.join(name, os.path.relpath(path, out)))
+        base += ".zip"
+    else:
+        with tarfile.open(base + ".tar.gz", "w:gz") as archive:
+            archive.add(out, name)
+        base += ".tar.gz"
+    print(f"make_bundle.py: {base} ({os.path.getsize(base) / 1e6:.0f} MB)")

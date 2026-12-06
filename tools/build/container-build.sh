@@ -26,6 +26,9 @@ HOST_BUILD="$BUILD/host-tools"
 HOST_BIN="$BUILD/host-bin"
 JOBS="${JOBS:-8}"
 DXC_DIR="$SRC/tools/XenosRecomp/thirdparty/dxc-bin"
+# The machine the container runs on: x86_64, or aarch64 (the CI runner), which builds the x64 and
+# Windows bundles only (dxc, which the game's shaders need, is x86_64-only; see docs/building.md).
+HOST_ARCH="$(uname -m)"
 
 OS="${PRESET%%-*}"
 REST="${PRESET#*-}"
@@ -84,6 +87,11 @@ newer() { [ ! -e "$1" ] || [ -n "$(find "${@:2}" -newer "$1" -print -quit 2>/dev
 
 git config --global --add safe.directory '*'
 
+if [ "$HOST_ARCH" != x86_64 ] && { [ "$BUNDLE" = 0 ] || [ "$OS-$ARCH" = linux-arm64 ]; }; then
+    echo "ERROR: on a $HOST_ARCH machine only the linux-x64 and windows-x64 bundles build (--bundle)." >&2
+    exit 1
+fi
+
 if [ "$BUNDLE" = 0 ] && { [ ! -f "$GAMEFILES/default.xex" ] || [ ! -f "$GAMEFILES/common.rpf" ]; }; then
     echo "ERROR: default.xex and common.rpf are needed in the game files (see gamefiles/README.md)." >&2
     exit 1
@@ -100,11 +108,21 @@ fi
 log "Stage 1: host tools (XenonRecomp, XenosRecomp, xex_tool, file_to_c)"
 # A bundle also gets the builder's window (SDL3; issue #92): built here for a Linux bundle, and
 # svg_to_ico makes the icon of the Windows one.
+# The bundle's tools run on the player's machine: cross-compiled below for Windows, and for Linux
+# x64 on an aarch64 machine, which then builds natively only what the build itself runs (XenosRecomp
+# links dxc, x86_64-only).
+SHIP=""
+if [ "$BUNDLE" = 1 ] && [ "$OS" = windows ]; then
+    SHIP=windows
+elif [ "$BUNDLE" = 1 ] && [ "$HOST_ARCH" != x86_64 ]; then
+    SHIP=linux-x64
+fi
 HOST_TARGETS=(XenonRecomp XenosRecomp xex_tool file_to_c reliberty-builder-cli)
+[ "$HOST_ARCH" != x86_64 ] && HOST_TARGETS=(file_to_c)
 HOST_GUI=OFF
 if [ "$BUNDLE" = 1 ]; then
     HOST_TARGETS+=(svg_to_ico)
-    [ "$OS" = linux ] && HOST_GUI=ON && HOST_TARGETS+=(reliberty-builder)
+    [ "$OS" = linux ] && [ -z "$SHIP" ] && HOST_GUI=ON && HOST_TARGETS+=(reliberty-builder)
 fi
 reset_if_other_compiler "$HOST_BUILD"
 env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$HOST_BUILD" -G Ninja \
@@ -112,32 +130,47 @@ env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$HOST_BUILD" -G Nin
     -DCMAKE_EXE_LINKER_FLAGS="$HOST_LINK_FLAGS" -DRELIBERTY_BUILDER_GUI="$HOST_GUI" > /dev/null
 env -u PKG_CONFIG_LIBDIR cmake --build "$HOST_BUILD" --target "${HOST_TARGETS[@]}" -j "$JOBS"
 mkdir -p "$HOST_BIN" "$GEN"
-cp "$HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp" "$HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp" \
-    "$HOST_BUILD/xex_tool" "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BUILD/builder/reliberty-builder-cli" "$HOST_BIN/"
+cp "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BIN/"
+if [ "$HOST_ARCH" = x86_64 ]; then
+    cp "$HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp" "$HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp" \
+        "$HOST_BUILD/xex_tool" "$HOST_BUILD/builder/reliberty-builder-cli" "$HOST_BIN/"
+fi
 if [ "$BUNDLE" = 1 ]; then
     cp "$HOST_BUILD/builder/svg_to_ico" "$HOST_BIN/"
     [ "$HOST_GUI" = ON ] && cp "$HOST_BUILD/builder/reliberty-builder" "$HOST_BIN/"
 fi
 
-# The tools of a Windows bundle run on the player's Windows machine: cross-compiled (issue #90).
 BUNDLE_BIN="$HOST_BIN"
-if [ "$BUNDLE" = 1 ] && [ "$OS" = windows ]; then
-    log "Stage 1: Windows host tools for the bundle"
-    WIN_HOST_BUILD="$BUILD/host-tools-windows"
-    BUNDLE_BIN="$BUILD/host-bin-windows"
-    reset_if_other_compiler "$WIN_HOST_BUILD"
-    mkdir -p "$WIN_HOST_BUILD"
-    "$HOST_BIN/svg_to_ico" "$SRC/docs/logo/reliberty-icon.svg" "$WIN_HOST_BUILD/reliberty-builder.ico"
-    env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$WIN_HOST_BUILD" -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$SRC/toolchains/windows-mingw.cmake" \
-        -DXENOS_RECOMP_DXIL=OFF -DRELIBERTY_BUILDER_GUI=ON \
-        -DRELIBERTY_BUILDER_ICON="$WIN_HOST_BUILD/reliberty-builder.ico" > /dev/null
-    env -u PKG_CONFIG_LIBDIR cmake --build "$WIN_HOST_BUILD" \
+if [ -n "$SHIP" ]; then
+    log "Stage 1: $SHIP tools for the bundle"
+    SHIP_BUILD="$BUILD/host-tools-$SHIP"
+    BUNDLE_BIN="$BUILD/host-bin-$SHIP"
+    reset_if_other_compiler "$SHIP_BUILD"
+    mkdir -p "$SHIP_BUILD" "$BUNDLE_BIN"
+    if [ "$SHIP" = windows ]; then
+        # Issue #90.
+        ship_cmake() { env -u PKG_CONFIG_LIBDIR cmake "$@"; }
+        "$HOST_BIN/svg_to_ico" "$SRC/docs/logo/reliberty-icon.svg" "$SHIP_BUILD/reliberty-builder.ico"
+        ship_cmake -S "$SRC/tools/hosttools" -B "$SHIP_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$SRC/toolchains/windows-mingw.cmake" \
+            -DXENOS_RECOMP_DXIL=OFF -DRELIBERTY_BUILDER_GUI=ON \
+            -DRELIBERTY_BUILDER_ICON="$SHIP_BUILD/reliberty-builder.ico" > /dev/null
+        SHIP_EXE=.exe
+    else
+        # The x64 tools on an aarch64 machine: the amd64 libraries of the x64 image, libstdc++ and
+        # libgcc linked in as in the native case.
+        ship_cmake() { PKG_CONFIG_LIBDIR=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig cmake "$@"; }
+        ship_cmake -S "$SRC/tools/hosttools" -B "$SHIP_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$SRC/toolchains/linux-clang.cmake" \
+            -DVCPKG_TARGET_ARCHITECTURE=x64 -DCMAKE_EXE_LINKER_FLAGS="$HOST_LINK_FLAGS" \
+            -DRELIBERTY_BUILDER_GUI=ON > /dev/null
+        SHIP_EXE=""
+    fi
+    ship_cmake --build "$SHIP_BUILD" \
         --target XenonRecomp XenosRecomp xex_tool reliberty-builder-cli reliberty-builder -j "$JOBS"
-    mkdir -p "$BUNDLE_BIN"
-    cp "$WIN_HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp.exe" "$WIN_HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp.exe" \
-        "$WIN_HOST_BUILD/xex_tool.exe" "$WIN_HOST_BUILD/builder/reliberty-builder-cli.exe" \
-        "$WIN_HOST_BUILD/builder/reliberty-builder.exe" "$BUNDLE_BIN/"
+    cp "$SHIP_BUILD/XenonRecomp/XenonRecomp/XenonRecomp$SHIP_EXE" "$SHIP_BUILD/XenosRecomp/XenosRecomp/XenosRecomp$SHIP_EXE" \
+        "$SHIP_BUILD/xex_tool$SHIP_EXE" "$SHIP_BUILD/builder/reliberty-builder-cli$SHIP_EXE" \
+        "$SHIP_BUILD/builder/reliberty-builder$SHIP_EXE" "$BUNDLE_BIN/"
 fi
 
 # Stages 1a and 1b read the game files; the engine bundle is built without them.
@@ -207,7 +240,7 @@ fi
 export VCPKG_ROOT="$SRC/thirdparty/vcpkg"
 export VCPKG_DOWNLOADS=/tmp/vcpkg-downloads
 export VCPKG_DISABLE_METRICS=1
-if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
+if [ "$HOST_ARCH" = x86_64 ] && [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
     . "$VCPKG_ROOT/scripts/vcpkg-tool-metadata.txt"
     curl -fL --retry 3 -o /tmp/vcpkg-tool \
         "https://github.com/microsoft/vcpkg-tool/releases/download/$VCPKG_TOOL_RELEASE_TAG/vcpkg-glibc"
@@ -228,20 +261,31 @@ if [ "$OS" = windows ]; then
     CMAKE_EXTRA+=(-DVCPKG_APPLOCAL_DEPS=OFF)
 fi
 
+# vcpkg.json lists no packages, and vcpkg-tool has no Linux arm64 build: on an aarch64 machine the
+# toolchain file is used directly.
+TOOLCHAIN_ARGS=(-DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE")
+DXC_TOOL="LD_LIBRARY_PATH=$DXC_DIR/lib/x64;$DXC_DIR/bin/x64/dxc-linux"
+if [ "$HOST_ARCH" = x86_64 ]; then
+    TOOLCHAIN_ARGS=(
+        -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+        -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$TOOLCHAIN_FILE"
+        -DVCPKG_OVERLAY_TRIPLETS="$SRC/tools/build/triplets"
+        -DVCPKG_TARGET_TRIPLET="$TARGET_TRIPLET"
+        -DVCPKG_HOST_TRIPLET=x64-linux)
+else
+    DXC_TOOL="LD_LIBRARY_PATH=$DXC_DIR/lib/x64;qemu-x86_64-static;$DXC_DIR/bin/x64/dxc-linux"
+fi
+
 reset_if_other_compiler "$TARGET_BUILD"
 cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INTERPROCEDURAL_OPTIMIZATION="$LTO" \
-    -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-    -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
-    -DVCPKG_OVERLAY_TRIPLETS="$SRC/tools/build/triplets" \
-    -DVCPKG_TARGET_TRIPLET="$TARGET_TRIPLET" \
-    -DVCPKG_HOST_TRIPLET=x64-linux \
+    "${TOOLCHAIN_ARGS[@]}" \
     -DVCPKG_TARGET_ARCHITECTURE="$VCPKG_ARCH" \
     -DRELIBERTY_GENERATED_DIR="$GEN" \
     -DRELIBERTY_DEBUG_TOOLS="$DEBUG_TOOLS" \
     -DRELIBERTY_HOST_TOOLS_DIR="$HOST_BIN" \
-    "-DRELIBERTY_HOST_DXC_TOOL=LD_LIBRARY_PATH=$DXC_DIR/lib/x64;$DXC_DIR/bin/x64/dxc-linux" \
+    "-DRELIBERTY_HOST_DXC_TOOL=$DXC_TOOL" \
     -DRELIBERTY_ENGINE_BUNDLE=$([ "$BUNDLE" = 1 ] && echo ON || echo OFF) \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     "${CMAKE_EXTRA[@]}"
@@ -250,9 +294,34 @@ if [ "$BUNDLE" = 1 ]; then
     log "Stage 2: building the engine bundle ($PRESET)"
     # reliberty_recomp is the placeholder: building it checks that its compile command works.
     cmake --build "$TARGET_BUILD" --target reliberty_engine reliberty_recomp -j "$JOBS"
+    # An aarch64 machine builds with its own LLVM and ships the x86_64-hosted one of the same release.
     python3 -I "$SRC/tools/build/make_bundle.py" --build "$TARGET_BUILD" --out "$TARGET_BUILD/bundle" \
         --preset "$PRESET" --host-bin "$BUNDLE_BIN" --dxc "$DXC_DIR" --src "$SRC" --toolchain /opt/llvm-mingw \
-        $([ "$OS" = windows ] && echo --windows-toolchain /opt/llvm-mingw-win)
+        $([ "$OS" = windows ] && echo --windows-toolchain /opt/llvm-mingw-win) \
+        $([ "$OS" = linux ] && [ -d /opt/llvm-mingw-linux-x64 ] && echo --ship-toolchain /opt/llvm-mingw-linux-x64) \
+        $([ "${BUNDLE_ARCHIVE:-0}" = 1 ] && echo --archive)
+    # The release file: one AppImage (Linux) or the self-extracting exe (Windows); docs/builder.md.
+    if [ "${BUNDLE_ARCHIVE:-0}" = 1 ]; then
+        VERSION="$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$TARGET_BUILD/bundle/manifest.toml")"
+        rm -f "$TARGET_BUILD"/reliberty-builder-*.AppImage "$TARGET_BUILD"/reliberty-builder-*.exe
+        if [ "$OS" = linux ]; then
+            log "Packing the AppImage"
+            "$SRC/tools/build/make_appimage.sh" "$TARGET_BUILD/bundle" x86_64 "$HOST_BIN/svg_to_ico" \
+                "$TARGET_BUILD/reliberty-builder-$VERSION-linux-x86_64.AppImage"
+        else
+            # The window with the bundle as a resource (tools/builder/gui/payload.cpp unpacks it):
+            # ustar (a path too long for it stops tar) compressed with zstd.
+            log "Packing the self-extracting exe"
+            (cd "$TARGET_BUILD/bundle" && tar --format=ustar --owner=0 --group=0 -cf - .) |
+                zstd -12 -T0 -q -f -o "$TARGET_BUILD/bundle.tar.zst"
+            ship_cmake -S "$SRC/tools/hosttools" -B "$SHIP_BUILD" \
+                -DRELIBERTY_BUILDER_PAYLOAD="$TARGET_BUILD/bundle.tar.zst" > /dev/null
+            ship_cmake --build "$SHIP_BUILD" --target reliberty-builder-packed -j "$JOBS"
+            cp "$SHIP_BUILD/builder/reliberty-builder-packed.exe" \
+                "$TARGET_BUILD/reliberty-builder-$VERSION-windows-x64.exe"
+            echo "Self-extracting exe: $(( $(stat -c %s "$TARGET_BUILD/reliberty-builder-$VERSION-windows-x64.exe") / 1000000 )) MB"
+        fi
+    fi
     log "Done: build/$PRESET-bundle/bundle"
     exit 0
 fi

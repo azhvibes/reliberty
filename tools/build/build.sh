@@ -16,7 +16,11 @@
 #   <repository>/gamefiles
 #   ${XDG_DATA_HOME:-~/.local/share}/reliberty/gamefiles
 #
-# Environment: JOBS (parallel jobs, default: number of CPUs).
+# Environment: JOBS (parallel jobs, default: number of CPUs - 1); CONTAINER_ENGINE (podman, or
+# docker as on the CI runner; default: podman if installed); BUNDLE_ARCHIVE=1 (--bundle: also
+# pack it for download: build/<preset>-bundle/reliberty-builder-*.tar.gz or .zip, and the release
+# file, an .AppImage or the self-extracting .exe); RELIBERTY_VERSION (the version in those names
+# and in the bundle's manifest; default: the commit).
 # Output: build/<preset>/dist/reliberty (reliberty.exe for the Windows presets).
 set -euo pipefail
 
@@ -60,22 +64,62 @@ fi
 # is built on): a changed Containerfile builds a new image rather than using a stale one, and a
 # branch with older Containerfiles keeps its own. Old tags stay until removed (`podman rmi`).
 image_tag() { cat "$@" | sha256sum | cut -c1-12; }
+ENGINE="${CONTAINER_ENGINE:-$(command -v podman >/dev/null && echo podman || echo docker)}"
+image_exists() { "$ENGINE" image inspect "$1" > /dev/null 2>&1; }
 CROSS_IMAGE=localhost/reliberty-cross:$(image_tag "$ROOT/tools/build/Containerfile")
 X64_IMAGE=localhost/reliberty-x64:$(image_tag "$ROOT/tools/build/Containerfile" "$ROOT/tools/build/Containerfile.x64")
-podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
+
+# RELIBERTY_IMAGE_REGISTRY (e.g. ghcr.io/azhvibes, as in CI): a missing image is pulled from
+# <registry>/reliberty-cross:<hash>-<amd64|arm64> (reliberty-x64 likewise) before it is built;
+# RELIBERTY_IMAGE_PUSH=1 pushes an image built here. The images differ per machine architecture.
+REGISTRY="${RELIBERTY_IMAGE_REGISTRY:-}"
+case "$(uname -m)" in x86_64) HOST_ARCH=amd64 ;; aarch64) HOST_ARCH=arm64 ;; *) HOST_ARCH="$(uname -m)" ;; esac
+remote_image() { local name="${1#localhost/}"; echo "$REGISTRY/${name%%:*}:${name#*:}-$HOST_ARCH"; }
+pull_image() {
+    [ -n "$REGISTRY" ] && "$ENGINE" pull "$(remote_image "$1")" && "$ENGINE" tag "$(remote_image "$1")" "$1"
+}
+push_image() {
+    if [ -n "$REGISTRY" ] && [ "${RELIBERTY_IMAGE_PUSH:-0}" = 1 ]; then
+        { "$ENGINE" tag "$1" "$(remote_image "$1")" && "$ENGINE" push "$(remote_image "$1")"; } ||
+            echo "warning: could not push $(remote_image "$1"); building on" >&2
+    fi
+}
+ensure_cross_image() {
+    image_exists "$CROSS_IMAGE" || pull_image "$CROSS_IMAGE" || {
+        "$ENGINE" build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
+        push_image "$CROSS_IMAGE"
+    }
+}
+
 IMAGE="$CROSS_IMAGE"
 case "$PRESET" in
     linux-arm64-*)
         if [ "$BUNDLE" = 1 ]; then
             echo "--bundle: not for linux-arm64 yet (issue #72)" >&2
             exit 1
-        fi ;;
-    windows-*) ;;
+        fi
+        ensure_cross_image ;;
+    windows-*) ensure_cross_image ;;
     *)
-        podman image exists "$X64_IMAGE" || podman build --build-arg CROSS_IMAGE="$CROSS_IMAGE" -t "$X64_IMAGE" \
-            -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+        # The x64 image is built on the cross image, which is needed only for that.
+        image_exists "$X64_IMAGE" || pull_image "$X64_IMAGE" || {
+            ensure_cross_image
+            "$ENGINE" build --build-arg CROSS_IMAGE="$CROSS_IMAGE" -t "$X64_IMAGE" \
+                -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+            push_image "$X64_IMAGE"
+        }
         IMAGE="$X64_IMAGE" ;;
 esac
+
+# RELIBERTY_PRUNE_IMAGES=1 (CI): remove the other tags of both images, left by older Containerfiles.
+if [ "${RELIBERTY_PRUNE_IMAGES:-0}" = 1 ]; then
+    for current in "$CROSS_IMAGE" "$X64_IMAGE"; do
+        name="${current#localhost/}"; name="${name%%:*}"
+        "$ENGINE" images --format '{{.Repository}}:{{.Tag}}' |
+            grep -E "(^|/)$name:" | grep -v -F -e "$current" -e "$(remote_image "$current")" |
+            xargs -r "$ENGINE" rmi > /dev/null || true
+    done
+fi
 
 # The host's AppArmor "curl" profile (if any) only lets curl write to places like /tmp, so the
 # vcpkg download cache is mounted at /tmp/vcpkg-downloads inside the container.
@@ -94,11 +138,17 @@ CMD=(/src/tools/build/container-build.sh "$PRESET")
 [ "$BUNDLE" = 1 ] && CMD+=(--bundle)
 [ "$SHELL_MODE" = 1 ] && CMD=(bash)
 
+# Files in build/ belong to the user: podman maps it into the container, docker runs as it.
+USER_ARGS=(--userns=keep-id)
+[ "$ENGINE" = docker ] && USER_ARGS=(--user "$(id -u):$(id -g)")
+
 echo "reliberty: preset $PRESET, game files from ${GAMEFILES:-<none>}"
-podman run --rm "${TTY[@]}" \
-    --userns=keep-id \
+"$ENGINE" run --rm "${TTY[@]}" \
+    "${USER_ARGS[@]}" \
     -e HOME=/src/build/.home \
     -e JOBS="${JOBS:-$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))}" \
+    -e BUNDLE_ARCHIVE="${BUNDLE_ARCHIVE:-0}" \
+    -e RELIBERTY_VERSION="${RELIBERTY_VERSION:-}" \
     "${MOUNTS[@]}" \
     -w /src \
     "$IMAGE" "${CMD[@]}"

@@ -33,7 +33,7 @@ add_subdirectory("${RELIBERTY_ROOT}/tools/builder" builder)
 
 # Cross-compiled for the Windows engine bundle (container-build.sh --bundle): UTF-8 code page.
 if(WIN32)
-    foreach(tool XenonRecomp XenosRecomp xex_tool reliberty-builder-cli reliberty-builder)
+    foreach(tool XenonRecomp XenosRecomp xex_tool reliberty-builder-cli reliberty-builder reliberty-builder-packed)
         if(TARGET ${tool})
             target_sources(${tool} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/windows-utf8.rc")
         endif()
