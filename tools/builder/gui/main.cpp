@@ -412,8 +412,10 @@ namespace
                   SpaceCheck check;
                   if (folder.empty())
                       return check;
-                  const fs::path path = StringPath(folder);
                   std::error_code ec;
+                  // A relative --output: its ancestors are found from the working folder (the
+                  // build resolves it the same way), not by walking up to an empty path.
+                  const fs::path path = fs::absolute(StringPath(folder), ec);
                   const fs::path existing = ExistingAncestor(path);
                   if (existing.empty())
                       return check;
