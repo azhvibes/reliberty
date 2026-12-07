@@ -2284,3 +2284,17 @@ one no worker has started is compiled on the render thread as before. Results:
 
 Pipelines the list has never seen still compile on the render thread; a list shipped with the
 build would cover the first run too.
+
+## Minimap line at 1080p (2026-12-07, issue #5)
+
+A one-pixel vertical line of the radar map sits just left of the minimap at 1920x1080, for the
+whole height of the radar viewport. It is there from the first gameplay frame (the apartment
+corner as well as the street). The radar draws are `gta_im` into the 154x151 viewport at guest
+(61, 536), scissor (61, 536)-(215, 687).
+
+The D3D9 half-pixel offset moves those quads half a host pixel to the right, so a quad on the
+scissor has its left edge at `61 * scale + 0.5`. At 1.5x that is host x 92. The scissor was
+rounded outward (`floor(61 * 1.5) = 91`), and map tiles clipped to it still paint pixel 91.
+Integer scales land on integers, so 720p, 1440p and 4K do not show it. The scissor's left edge
+is now the first pixel that shifted quad covers (`ceil(left * scale)`); the other edges stay
+rounded outward, and draws without the half-pixel offset are unchanged.

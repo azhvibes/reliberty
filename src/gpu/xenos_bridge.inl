@@ -54,6 +54,24 @@ namespace XenosBridge
         return RenderRect(int32_t(std::floor(rect.left * scale + 0.001f)), int32_t(std::floor(rect.top * scale + 0.001f)),
             int32_t(std::ceil(rect.right * scale - 0.001f)), int32_t(std::ceil(rect.bottom * scale - 0.001f)));
     }
+    // Scissor of a draw that gets the D3D9 half-pixel offset (+1/2 host pixel in x). That offset
+    // moves a quad on this rectangle to the right, so its left edge is at left*scale + 1/2.
+    // ScaleRect's outward floor keeps the host pixel just left of that edge whenever left*scale
+    // is not an integer. Geometry clipped to the scissor still paints it: at 1.5x the radar
+    // viewport starts at guest x 61 (61*1.5 = 91.5), and pixel 91 is a vertical line of the map
+    // just outside the minimap. The first pixel the shifted quad covers is ceil(left*scale).
+    // Integer scales are unchanged. Without the offset, the outward rect stays.
+    static RenderRect ScaleScissor(const RenderRect& rect, float scale, bool halfPixelX)
+    {
+        RenderRect scaled = ScaleRect(rect, scale);
+        if (halfPixelX)
+        {
+            const int32_t left = int32_t(std::ceil(rect.left * scale - 0.001f));
+            if (left < scaled.right)
+                scaled.left = left;
+        }
+        return scaled;
+    }
 
     static float RegF(uint32_t index)
     {
@@ -3455,7 +3473,7 @@ namespace XenosBridge
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.minDepth, args.viewport.minDepth);
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.maxDepth, args.viewport.maxDepth);
         SetDirtyValue(g_dirtyStates.scissorRect, g_scissorTestEnable, true);
-        const RenderRect scissor = ScaleRect(args.scissor, scale);
+        const RenderRect scissor = ScaleScissor(args.scissor, scale, args.halfPixelX != 0.0f);
         SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.left, scissor.left);
         SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.top, scissor.top);
         SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.right, scissor.right);
