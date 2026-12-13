@@ -2334,3 +2334,25 @@ rounded outward (`floor(61 * 1.5) = 91`), and map tiles clipped to it still pain
 Integer scales land on integers, so 720p, 1440p and 4K do not show it. The scissor's left edge
 is now the first pixel that shifted quad covers (`ceil(left * scale)`); the other edges stay
 rounded outward, and draws without the half-pixel offset are unchanged.
+
+## Map tile lines at 4K (2026-12-13, issue #12)
+
+At 3x, one-pixel lines run along the radar map's tile edges, in the minimap (rotating with it)
+and in Pause > Map zoomed in. They are lighter or darker than the map around them and change
+along their length. In a 3x capture of Pause > Map two columns stand out, 1552 host pixels
+apart: one tile width (517.3 guest pixels at that zoom).
+
+The tiles are `gta_im/7` quads, 512x512 DXT textures with wrap addressing (fetch word 0
+`84000002`). Their texture coordinates run from 1/1024 to 1 - 1/1024: inset by half a texel, so
+at 1x a pixel never filters across the tile's edge into the wrapped opposite edge.
+`g_InterpolantShift` moves every interpolant by -(scale - 1) / 2 host pixels, 0 at 1x and a full
+host pixel at 3x, while the geometry is rasterised with the half-host-pixel offset. The first
+column/row of each tile then sampled one host pixel before its edge, and the bilinear filter
+blended in the tile's opposite edge.
+
+The shift is meant for passes that read resolves with screen-mapped coordinates (the post-effect
+chain drifted without it). It now applies only to draws whose pixel shader declares a fetch
+constant that points at a resolve; other draws keep interpolants that match their rasterised
+edges. At 3x the seams are gone (Pause > Map: the columns now equal their neighbours exactly;
+minimap: a vertical and a dashed horizontal seam gone). `RELIBERTY_XENOS_INTERPOLANT_SHIFT_ALL=1`
+restores the old behaviour.
