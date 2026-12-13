@@ -3201,6 +3201,7 @@ namespace XenosBridge
         bool interpolantShift; // the pixel shader samples a resolve: shift its interpolants (g_InterpolantShift)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
         const char* profileVs; const char* profilePs; // shader names for RELIBERTY_GPU_PROFILE_DRAWS
+        bool foliagePrepass; // alpha-tested foliage: depth first, then colour with early depth (g_foliagePrepass)
         uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
         bool shadowFilter; float shadowBias; // sun shadow compares (g_ShadowFilter, g_ShadowBias)
         float rasterScale; // 0: the scene's resolution scale. The sun shadow pass uses the map's own scale.
@@ -3637,10 +3638,42 @@ namespace XenosBridge
                 g_pipelineState.stencilEnable, int(g_pipelineState.primitiveTopology), args.vertexCount);
         }
 
-        if (indexCount != 0)
-            g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
-        else
-            g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+        const auto issue = [&]()
+        {
+            if (indexCount != 0)
+                g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
+            else
+                g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+        };
+        if (args.foliagePrepass)
+        {
+            // Depth (and stencil) only: no colour target written, everything else as the game set it.
+            auto& ps = g_pipelineState;
+            bool& dirty = g_dirtyStates.pipelineState;
+            SetDirtyValue(dirty, ps.colorWriteEnable, 0u);
+            for (uint32_t i = 0; i < 3; i++)
+                SetDirtyValue(dirty, ps.extraColorWriteEnable[i], uint8_t(0));
+            FlushRenderStateForRenderThread();
+            issue();
+            ProfileDraw(args.profileVs, "foliage depth", indexCount != 0 ? indexCount : args.vertexCount);
+
+            // Colour: no depth or stencil writes (early depth test), the comparison widened to
+            // equal, biased a few units towards the camera (reversed depth: GREATER is nearer).
+            const bool greater = args.zFunc == RenderComparisonFunction::GREATER || args.zFunc == RenderComparisonFunction::GREATER_EQUAL;
+            SetDirtyValue(dirty, ps.colorWriteEnable, args.colorWriteEnable);
+            for (uint32_t i = 0; i < 3; i++)
+                SetDirtyValue(dirty, ps.extraColorWriteEnable[i], args.extraTargets[i] != nullptr ? args.extraWriteMasks[i] : uint8_t(0));
+            SetDirtyValue(dirty, ps.zWriteEnable, false);
+            SetDirtyValue(dirty, ps.zFunc, greater ? RenderComparisonFunction::GREATER_EQUAL : RenderComparisonFunction::LESS_EQUAL);
+            SetDirtyValue(dirty, ps.stencilEnable, false);
+            constexpr int32_t kColourBias = 4;
+            if (g_capabilities.dynamicDepthBias)
+                SetDirtyValue(g_dirtyStates.depthBias, g_depthBias, greater ? kColourBias : -kColourBias);
+            else
+                SetDirtyValue(dirty, ps.depthBias, greater ? kColourBias : -kColourBias);
+            FlushRenderStateForRenderThread();
+        }
+        issue();
         ProfileDraw(args.profileVs, args.profilePs, indexCount != 0 ? indexCount : args.vertexCount);
         for (uint32_t slot = 0; slot < std::size(g_sharedConstants.fetchScale); slot++)
             if ((args.hostTexelOffsetSlots >> slot) & 1)
@@ -4744,6 +4777,17 @@ namespace XenosBridge
     // Edge anti-aliasing on (Config::EdgeAntiAliasing; dev builds: the live file edge_aa, 0 or 1,
     // overrides it for A/B shots). Updated at each swap.
     static bool g_edgeAntiAliasing = true;
+    // Foliage (gta_trees) is alpha tested and writes depth, so the GPU can only test depth after
+    // the pixel shader ran: every leaf card in a canopy runs the full shader (five filtered taps
+    // into three targets) whether a nearer leaf covers it or not. At 4K the trees were the most
+    // expensive draws in the frame (2.5-3.4 ms at the park bookmarks). Such a draw is drawn twice:
+    // depth and stencil only (the colour-only taps drop out of that pipeline), then colour with
+    // depth and stencil writes off, so hidden pixels are rejected before the shader. The colour
+    // draw keeps the alpha test (fragments the first draw discarded stay discarded), tests with
+    // the comparison widened to equal and a small bias towards the camera (the second draw's
+    // depth need not match the first's to the last bit). Dev builds: live file foliage_prepass
+    // (0 = off).
+    static bool g_foliagePrepass = true;
     // Sun shadow filtering (Config::ShadowFiltering; dev builds: the live file shadow_filter, 0 or 1,
     // and shadow_bias, the PCF depth bias, override it). Updated at each swap.
     static bool g_shadowFiltering = true;
@@ -6830,6 +6874,20 @@ namespace XenosBridge
                         uintptr_t(depth) > 1 ? int(depth->format) : -1, uintptr_t(depth) > 1 ? depth->scale : 0.0f);
             }
         }
+        // Foliage: depth first, then colour with early depth (g_foliagePrepass).
+        {
+            const bool foliage = ps != nullptr && ps->shaderCacheEntry != nullptr &&
+                strncmp(ps->shaderCacheEntry->filename, "shaders/gta_trees/", 18) == 0;
+            const auto stencilAlways = [&]()
+            {
+                return !args.stencilEnable || (args.stencilFunc == RenderComparisonFunction::ALWAYS &&
+                    (!args.stencilTwoSided || args.stencilFuncCCW == RenderComparisonFunction::ALWAYS));
+            };
+            const bool depthOrdered = args.zFunc == RenderComparisonFunction::GREATER || args.zFunc == RenderComparisonFunction::GREATER_EQUAL ||
+                args.zFunc == RenderComparisonFunction::LESS || args.zFunc == RenderComparisonFunction::LESS_EQUAL;
+            args.foliagePrepass = g_foliagePrepass && foliage && !nullPixelShader && args.alphaTest && args.zEnable && args.zWriteEnable &&
+                depthOrdered && !args.alphaBlendEnable && args.colorWriteEnable != 0 && stencilAlways() && args.depthBias == 0;
+        }
         auto& cmd = queue.enqueue();
         cmd.type = RenderCommandType::XenosDraw;
         cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
@@ -7347,6 +7405,18 @@ void Video::XenosSwap()
             if (enabled != XenosBridge::g_edgeAntiAliasing)
                 LOGF_IMPL(Utility, "Xenos", "edge anti-aliasing {}", enabled ? "on" : "off");
             XenosBridge::g_edgeAntiAliasing = enabled;
+
+            bool foliagePrepass = true;
+            if (FILE* f = OpenHostFile(Debug::Live("foliage_prepass"), "r"))
+            {
+                int v = 0;
+                if (fscanf(f, "%d", &v) == 1)
+                    foliagePrepass = v != 0;
+                fclose(f);
+            }
+            if (foliagePrepass != XenosBridge::g_foliagePrepass)
+                LOGF_IMPL(Utility, "Xenos", "foliage depth prepass {}", foliagePrepass ? "on" : "off");
+            XenosBridge::g_foliagePrepass = foliagePrepass;
 
             bool temporal = Config::TemporalAA;
             if (FILE* f = OpenHostFile(Debug::Live("taa"), "r"))

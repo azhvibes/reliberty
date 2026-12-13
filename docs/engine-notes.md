@@ -2356,3 +2356,31 @@ constant that points at a resolve; other draws keep interpolants that match thei
 edges. At 3x the seams are gone (Pause > Map: the columns now equal their neighbours exactly;
 minimap: a vertical and a dashed horizontal seam gone). `RELIBERTY_XENOS_INTERPOLANT_SHIFT_ALL=1`
 restores the old behaviour.
+
+## GPU cost at tree-heavy spots (2026-12-14)
+
+Rare drops below 60 at 4K, only in parks and other places full of trees, worst on a sunny morning
+(park fountain, bookmark `2026-12-05 03:44`, 09:00 extrasunny). Headless at 3x on an RX 9060 XT
+the GPU took 13.7 ms there (15.2 ms in gamescope on the TV), with frames shown for 1 and 3
+refreshes instead of 2 whenever it ran past the refresh. `RELIBERTY_GPU_PROFILE_DRAWS` (with
+`RELIBERTY_GPU_PROFILE_FRAME`) times every draw:
+
+- The foliage (`gta_trees/0` + `/5`) cost 2.5-3.9 ms for ~210-280 draws of only ~230K indices:
+  pixel bound (0.7 ms at 1x). The pixel shader takes five taps of the leaf texture (the centre
+  and +-1/64 in u and v), outputs the brightest of them to three targets, and takes its alpha
+  (and so the alpha test) from the centre tap alone. Alpha tested with depth writes on, the depth
+  test can only run after the shader, so every card of a canopy ran it. Anisotropic filtering is
+  not the cost (4x and 16x take the same time).
+- Temporal AA took 1.9 ms (accumulation) + 0.3 ms (snapshot copy). EDRAM surfaces are square
+  (1280x1280 at the screen's pitch), and both passes covered all of it: 3840x3840 at 4K, 44 % of
+  it below the screen. They now cover the composite's viewport within its scissor: 1.0 + 0.24 ms.
+- Daylight adds little: the same view at 22:00 is 0.5 ms cheaper.
+
+The foliage is now drawn twice per draw: depth and stencil only (RADV drops the four colour-only
+taps from that pipeline), then colour with depth and stencil writes off, the comparison widened
+to equal and biased 4 units towards the camera, alpha test kept. Without depth or stencil writes
+the hardware tests depth before the shader, so leaves hidden behind nearer leaves of the same
+draw are rejected early; fragments the first draw discarded are discarded again, and the bias
+only keeps the second draw's depth from landing behind the first's. The foliage went from 3.9 to
+0.85 + 0.82 ms, the frame from 13.7 to 12.2 ms. Live file `foliage_prepass` (0) draws it once, as
+the game does.
