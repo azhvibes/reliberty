@@ -293,8 +293,10 @@ static void MaybeTriggerRenderDocCapture()
 }
 #endif
 // RELIBERTY_GPU_PROFILE_FRAME=<n>: GPU timestamps at every framebuffer change of render frame n,
-// logged per pass once the frame finished on the GPU.
-static constexpr uint32_t kProfileQueries = 1024;
+// logged per pass once the frame finished on the GPU. With RELIBERTY_GPU_PROFILE_DRAWS also after
+// every Xenos draw, logged as totals per shader pair (time between the end of the previous draw or
+// pass and the end of this one, so state changes and bubbles count towards the next draw).
+static constexpr uint32_t kProfileQueries = 8192;
 static std::unique_ptr<RenderQueryPool> g_profilePool;
 static std::vector<std::string> g_profileLabels; // label of the pass starting at query i
 static int32_t g_profileSlot = -1;               // frame slot holding the profile, -1 none
@@ -304,6 +306,15 @@ static uint32_t ProfileFrame()
     static const uint32_t s_frame = [] { const char* v = Debug::Get("GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
     return s_frame;
 }
+struct ProfileDrawInfo
+{
+    uint32_t query; // the timestamp after the draw
+    const char* vs;
+    const char* ps;
+    uint32_t count; // indices or vertices
+};
+static std::vector<ProfileDrawInfo> g_profileDraws;
+static void ProfileDraw(const char* vs, const char* ps, uint32_t count);
 
 // Per-frame render thread counters, logged with the frame stats.
 static struct
@@ -2139,6 +2150,7 @@ static void BeginCommandList()
         commandList->resetQueryPool(g_profilePool.get(), 0, kProfileQueries);
         commandList->writeTimestamp(g_profilePool.get(), 0);
         g_profileLabels.assign(1, "frame start");
+        g_profileDraws.clear();
     }
     commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
     commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
@@ -3430,8 +3442,72 @@ void Video::Present()
             g_profileSlot = -1;
             g_profilePool->queryResults();
             const uint64_t* t = g_profilePool->getResults();
-            for (size_t i = 0; i + 1 < g_profileLabels.size(); i++)
-                LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {}", i, double(t[i + 1] - t[i]) / 1000000.0, g_profileLabels[i]);
+            if (g_profileDraws.empty())
+            {
+                for (size_t i = 0; i + 1 < g_profileLabels.size(); i++)
+                    LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {}", i, double(t[i + 1] - t[i]) / 1000000.0, g_profileLabels[i]);
+            }
+            else
+            {
+                // Passes: from their framebuffer change to the next one, draws included.
+                std::vector<double> drawMs(g_profileLabels.size(), -1.0);
+                for (const auto& draw : g_profileDraws)
+                    drawMs[draw.query] = double(t[draw.query] - t[draw.query - 1]) / 1000000.0;
+                double passMs = 0.0;
+                size_t passStart = 0, passDraws = 0;
+                struct Total { double ms = 0.0, maxMs = 0.0; uint32_t draws = 0; uint64_t count = 0; };
+                std::map<std::pair<size_t, std::string>, Total> perShader; // by pass, shader pair
+                std::map<std::string, Total> frameShader;
+                size_t pass = 0;
+                for (size_t i = 0; i + 1 < g_profileLabels.size(); i++)
+                {
+                    if (drawMs[i] < 0.0 && i > 0)
+                    {
+                        if (passMs >= 0.05)
+                            LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {} draws  {}", pass, passMs, passDraws, g_profileLabels[passStart]);
+                        passMs = 0.0; passDraws = 0; passStart = i; ++pass;
+                    }
+                    passMs += double(t[i + 1] - t[i]) / 1000000.0;
+                    if (drawMs[i + 1] >= 0.0)
+                        ++passDraws;
+                }
+                if (passMs >= 0.05)
+                    LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {} draws  {}", pass, passMs, passDraws, g_profileLabels[passStart]);
+                pass = 0;
+                size_t next = 0;
+                for (size_t i = 1; i < g_profileLabels.size(); i++)
+                {
+                    if (drawMs[i] < 0.0)
+                    {
+                        ++pass;
+                        continue;
+                    }
+                    while (g_profileDraws[next].query != i)
+                        ++next;
+                    const auto& draw = g_profileDraws[next];
+                    const std::string key = fmt::format("{}|{}", draw.vs, draw.ps);
+                    for (Total* total : { &perShader[{ pass, key }], &frameShader[key] })
+                    {
+                        total->ms += drawMs[i];
+                        total->maxMs = std::max(total->maxMs, drawMs[i]);
+                        ++total->draws;
+                        total->count += draw.count;
+                    }
+                }
+                std::vector<std::pair<double, std::string>> lines;
+                for (const auto& [key, total] : frameShader)
+                    lines.push_back({ total.ms, fmt::format("{:7.3f} ms  {:4} draws  {:8} indices  max {:.3f}  {}", total.ms, total.draws, total.count, total.maxMs, key) });
+                std::sort(lines.rbegin(), lines.rend());
+                for (size_t i = 0; i < std::min<size_t>(lines.size(), 40); i++)
+                    LOGF_IMPL(Utility, "Video", "gpu shader {}", lines[i].second);
+                lines.clear();
+                for (const auto& [key, total] : perShader)
+                    lines.push_back({ total.ms, fmt::format("pass {:3} {:7.3f} ms  {:4} draws  {:8} indices  max {:.3f}  {}", key.first, total.ms, total.draws, total.count, total.maxMs, key.second) });
+                std::sort(lines.rbegin(), lines.rend());
+                for (size_t i = 0; i < std::min<size_t>(lines.size(), 40); i++)
+                    LOGF_IMPL(Utility, "Video", "gpu pass shader {}", lines[i].second);
+                g_profileDraws.clear();
+            }
             LOGF_IMPL(Utility, "Video", "gpu profile total {:.3f} ms over {} passes", double(t[g_profileLabels.size() - 1] - t[0]) / 1000000.0, g_profileLabels.size() - 1);
         }
         s_gpuMs += g_gpuFrameProfiler.value.load();
@@ -4350,6 +4426,16 @@ static void ProcExecutePendingStretchRectCommands(const RenderCommand& cmd)
 }
 
 static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthStencil, bool settingForClear);
+
+static void ProfileDraw(const char* vs, const char* ps, uint32_t count)
+{
+    static const bool s_draws = Debug::Get("GPU_PROFILE_DRAWS") != nullptr;
+    if (!s_draws || g_profilePool == nullptr || g_renderFrameIndex != ProfileFrame() || g_profileLabels.size() >= kProfileQueries - 1)
+        return;
+    g_profileDraws.push_back({ uint32_t(g_profileLabels.size()), vs, ps, count });
+    g_commandLists[g_frame]->writeTimestamp(g_profilePool.get(), uint32_t(g_profileLabels.size()));
+    g_profileLabels.push_back("draw");
+}
 
 static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStencil, bool settingForClear)
 {

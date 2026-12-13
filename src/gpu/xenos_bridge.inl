@@ -1857,6 +1857,7 @@ namespace XenosBridge
         uint32_t pushConstant = args.target->descriptorIndex;
         commandList->setGraphicsPushConstants(0, &pushConstant, 0, sizeof(pushConstant));
         commandList->drawInstanced(6, 1, 0, 0);
+        ProfileDraw("taa", "snapshot", 6);
 
         memcpy(constants.prevViewProj, args.prev.rows, sizeof(constants.prevViewProj));
         constants.curXScale = args.cur.xScale; constants.curXOffset = args.cur.xOffset;
@@ -1914,6 +1915,7 @@ namespace XenosBridge
         commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f));
         commandList->setScissors(RenderRect(0, 0, width, height));
         commandList->drawInstanced(6, 1, 0, 0);
+        ProfileDraw("taa", "accumulate", 6);
         g_taaHistoryIndex = historyIndex ^ 1;
         g_taaCurrentIndex = currentIndex;
         g_taaPreviousValid = std::min(g_taaPreviousValid + 1, TAA_CURRENT_RING - 1);
@@ -3182,6 +3184,7 @@ namespace XenosBridge
         bool guestHalfPixel; // geometry offset by half a guest pixel, not half a host pixel (sun shadow map geometry)
         bool interpolantShift; // the pixel shader samples a resolve: shift its interpolants (g_InterpolantShift)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
+        const char* profileVs; const char* profilePs; // shader names for RELIBERTY_GPU_PROFILE_DRAWS
         uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
         bool shadowFilter; float shadowBias; // sun shadow compares (g_ShadowFilter, g_ShadowBias)
         float rasterScale; // 0: the scene's resolution scale. The sun shadow pass uses the map's own scale.
@@ -3622,6 +3625,7 @@ namespace XenosBridge
             g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
         else
             g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+        ProfileDraw(args.profileVs, args.profilePs, indexCount != 0 ? indexCount : args.vertexCount);
         for (uint32_t slot = 0; slot < std::size(g_sharedConstants.fetchScale); slot++)
             if ((args.hostTexelOffsetSlots >> slot) & 1)
                 SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[slot], g_textures[slot] != nullptr ? g_textures[slot]->scale : 1.0f);
@@ -6064,6 +6068,8 @@ namespace XenosBridge
         // Draw arguments (copied: the command runs later on the render thread).
         DrawArgs args{};
         args.barrierBefore = barrierBefore;
+        args.profileVs = vs && vs->shaderCacheEntry ? vs->shaderCacheEntry->filename : "?";
+        args.profilePs = nullPixelShader ? "null" : ps && ps->shaderCacheEntry ? ps->shaderCacheEntry->filename : "?";
         args.shadowFilter = g_shadowFiltering;
         args.shadowBias = g_shadowBias;
         args.rasterScale = shadowRasterScale;
