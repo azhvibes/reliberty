@@ -2285,6 +2285,42 @@ one no worker has started is compiled on the render thread as before. Results:
 Pipelines the list has never seen still compile on the render thread; a list shipped with the
 build would cover the first run too.
 
+## Shader libraries before the guest (2026-12-10)
+
+NVIDIA's compiler (Windows, and Linux with `nvidia-utils`) compiles a shader again for each
+pipeline state, so the recorded list does not cover a first launch or a material it has never
+drawn. `vkCreateShaderModule` does not compile anything. The compile is pipeline creation, and
+plume was passing a null pipeline cache.
+
+On NVIDIA, when the device advertises `graphicsPipelineLibraryFastLinking` together with dynamic
+rendering and extended dynamic state, every shader in the cache is compiled before the guest
+starts. A shader becomes one pre-rasterization or fragment library per spec-constant combination
+its mask allows (alpha test and alpha-to-coverage are never both set). Vertex shaders are compiled
+with and without depth clamp. Pixel shaders are compiled at sample counts 1, 2 and 4, which is
+what the game's surfaces use. The window shows the count while that runs, then links whatever
+`pipelines.bin` already has, and only then starts the guest. RADV, AMD's Windows driver and Adreno
+keep the background replay from the section above and do not wait.
+
+A library is not tied to blend, vertex format or stencil. Those are separate libraries, created
+when a draw needs them, and the link is the remaining cost. Depth test, depth write, depth
+compare, stencil test and stencil ops, cull mode and front face are dynamic, as are the core
+stencil reference and masks, so they no longer split the pipeline hash. Topology stays in the
+vertex-input library: primitive restart is tied to strips, and that library has no shader in it.
+The linked pipeline is begun with dynamic rendering, because a render-pass library has to share
+attachment formats with the fragment shader and would compile the shader once per format. UI,
+copies and resolves stay on render passes.
+
+The driver's pipeline cache is loaded from and saved to `pipeline_cache.bin` next to
+`pipelines.bin`. A driver update ignores a blob from another driver (`pipelineCacheUUID`).
+
+`FORCE_SHADER_PRECOMPILE` runs this path on any GPU that can fast-link, so it can be timed where
+there is no NVIDIA machine. `NO_SHADER_PRECOMPILE` skips it. If the device is NVIDIA but cannot
+fast-link, the same screen waits until `pipelines.bin` has finished compiling, and materials the
+file has never seen still compile on the render thread. The `pipelines:` line of the frame stats
+is the measurement: time spent in `vkCreateGraphicsPipelines` on the render thread. A multi-millisecond
+link means that driver is not actually fast-linking, and it should take the recorded-pipeline wait
+instead.
+
 ## Minimap line at 1080p (2026-12-07, issue #5)
 
 A one-pixel vertical line of the radar map sits just left of the minimap at 1920x1080, for the
