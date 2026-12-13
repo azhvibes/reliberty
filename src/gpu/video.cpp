@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <deque>
 #include <cstdint>
+#include <unordered_map>
 #include <cstdio>
 #include <cstdlib>
 #include <decompressor.h>
@@ -553,6 +554,9 @@ static xxHashMap<std::unique_ptr<RenderPipeline>> g_pipelines;
 static std::atomic<uint32_t> g_pipelineCreates, g_pipelinesTotal;
 static std::atomic<uint64_t> g_pipelineCreateNs, g_pipelineCreateMaxNs;
 static std::atomic<uint32_t> g_pipelinesPrecompiledUsed;
+// Fast-linked shader libraries (NVIDIA, or FORCE_SHADER_PRECOMPILE). Depth, stencil and cull are
+// dynamic, so they are not part of the pipeline hash.
+static bool g_useShaderLibraries = false;
 
 // Pipelines earlier sessions created (pipelines.bin in the user folder), compiled at startup on
 // worker threads (issue #88). On a miss in g_pipelines the render thread takes a finished one,
@@ -3504,11 +3508,40 @@ void Video::Present()
     g_presentProfiler.Reset();
 }
 
-static void PrecompileRecordedPipelines();
+static void PresentCompileProgress(const char* label, uint32_t done, uint32_t total);
+static void FinishCompileProgress();
+static void LoadPipelineCache();
+static void SavePipelineCache();
+static bool WantShaderLibraries();
+static bool WantBlockingRecordedCompile();
+static void PrecompileRecordedPipelines(bool startWorkers);
+static void WaitForRecordedPipelines(const char* label);
+static void CompileShaderLibraries();
+
+static std::atomic<size_t> g_recordedNext{ 0 };
+static std::atomic<size_t> g_recordedCompiled{ 0 };
+static std::atomic<uint32_t> g_recordedRunning{ 0 };
 
 void Video::StartPipelinePrecompilation()
 {
-    PrecompileRecordedPipelines();
+    LoadPipelineCache();
+    g_useShaderLibraries = WantShaderLibraries();
+    // Shader libraries have to exist before recorded pipelines are linked, so that compile waits.
+    PrecompileRecordedPipelines(!g_useShaderLibraries);
+    if (g_useShaderLibraries)
+    {
+        CompileShaderLibraries();
+        PrecompileRecordedPipelines(true);
+        WaitForRecordedPipelines("Linking pipelines");
+        SavePipelineCache();
+        FinishCompileProgress();
+    }
+    else if (WantBlockingRecordedCompile())
+    {
+        WaitForRecordedPipelines("Compiling pipelines");
+        SavePipelineCache();
+        FinishCompileProgress();
+    }
 }
 
 static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
@@ -4801,9 +4834,38 @@ static void SanitizePipelineState(PipelineState& pipelineState)
         specConstantsMask |= pipelineState.pixelShader->shaderCacheEntry->specConstantsMask;
 
     pipelineState.specConstants &= specConstantsMask;
+
+    // These are dynamic on a fast-linked pipeline, so they must not split the hash. Depth and
+    // stencil formats were already chosen from the real enables above.
+    if (g_useShaderLibraries)
+    {
+        pipelineState.cullMode = RenderCullMode::NONE;
+        pipelineState.frontFace = RenderFrontFace::CLOCKWISE;
+        pipelineState.zEnable = false;
+        pipelineState.zWriteEnable = false;
+        pipelineState.zFunc = RenderComparisonFunction::LESS;
+        pipelineState.stencilEnable = false;
+        pipelineState.stencilTwoSided = false;
+        pipelineState.stencilFunc = RenderComparisonFunction::ALWAYS;
+        pipelineState.stencilFail = RenderStencilOp::KEEP;
+        pipelineState.stencilZFail = RenderStencilOp::KEEP;
+        pipelineState.stencilPass = RenderStencilOp::KEEP;
+        pipelineState.stencilFuncCCW = RenderComparisonFunction::ALWAYS;
+        pipelineState.stencilFailCCW = RenderStencilOp::KEEP;
+        pipelineState.stencilZFailCCW = RenderStencilOp::KEEP;
+        pipelineState.stencilPassCCW = RenderStencilOp::KEEP;
+        pipelineState.stencilMask = 0xFFFFFFFF;
+        pipelineState.stencilWriteMask = 0xFFFFFFFF;
+        pipelineState.stencilRef = 0;
+        pipelineState.stencilMaskBack = 0xFFFFFFFF;
+        pipelineState.stencilWriteMaskBack = 0xFFFFFFFF;
+        pipelineState.stencilRefBack = 0;
+    }
 }
 
 namespace XenosBridge { static void DecodeBlendControl(uint32_t blend, RenderBlendDesc& desc); }
+
+static std::unique_ptr<RenderPipeline> LinkShaderLibraries(const RenderGraphicsPipelineDesc& desc);
 
 static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineState& pipelineState)
 {
@@ -4902,8 +4964,12 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
     
     desc.inputSlots = inputSlots;
     desc.inputSlotsCount = inputSlotCount;
-    
-    auto pipeline = g_device->createGraphicsPipeline(desc);
+
+    std::unique_ptr<RenderPipeline> pipeline;
+    if (g_useShaderLibraries)
+        pipeline = LinkShaderLibraries(desc);
+    if (pipeline == nullptr)
+        pipeline = g_device->createGraphicsPipeline(desc);
 
 #ifdef ASYNC_PSO_DEBUG
     --g_pipelinesCurrentlyCompiling;
@@ -5511,7 +5577,41 @@ static void FlushRenderStateForRenderThread()
     if (g_dirtyStates.pipelineState)
     {
         ++g_renderCounters.pipelineBinds;
-        commandList->setPipeline(CreateGraphicsPipelineInRenderThread(g_pipelineState));
+        RenderPipeline* pipeline = CreateGraphicsPipelineInRenderThread(g_pipelineState);
+        commandList->setPipeline(pipeline);
+
+        if (pipeline != nullptr && pipeline->dynamicGraphicsState())
+        {
+            RenderDynamicGraphicsState dyn;
+            dyn.depthEnabled = g_pipelineState.zEnable;
+            dyn.depthWriteEnabled = g_pipelineState.zWriteEnable;
+            dyn.depthFunction = g_pipelineState.zFunc;
+            dyn.stencilEnabled = g_pipelineState.stencilEnable;
+            dyn.stencilReadMask = g_pipelineState.stencilMask;
+            dyn.stencilWriteMask = g_pipelineState.stencilWriteMask;
+            dyn.stencilReference = g_pipelineState.stencilRef;
+            dyn.stencilBackReadMask = g_pipelineState.stencilMaskBack;
+            dyn.stencilBackWriteMask = g_pipelineState.stencilWriteMaskBack;
+            dyn.stencilBackReference = g_pipelineState.stencilRefBack;
+            dyn.stencilFrontFace.compareFunction = g_pipelineState.stencilFunc;
+            dyn.stencilFrontFace.failOp = g_pipelineState.stencilFail;
+            dyn.stencilFrontFace.depthFailOp = g_pipelineState.stencilZFail;
+            dyn.stencilFrontFace.passOp = g_pipelineState.stencilPass;
+            if (g_pipelineState.stencilTwoSided)
+            {
+                dyn.stencilBackFace.compareFunction = g_pipelineState.stencilFuncCCW;
+                dyn.stencilBackFace.failOp = g_pipelineState.stencilFailCCW;
+                dyn.stencilBackFace.depthFailOp = g_pipelineState.stencilZFailCCW;
+                dyn.stencilBackFace.passOp = g_pipelineState.stencilPassCCW;
+            }
+            else
+            {
+                dyn.stencilBackFace = dyn.stencilFrontFace;
+            }
+            dyn.cullMode = g_pipelineState.cullMode;
+            dyn.frontFace = g_pipelineState.frontFace;
+            commandList->setDynamicGraphicsState(dyn);
+        }
 
         // D3D12 resets the depth bias values. Check if they need to be set again.
         if (g_capabilities.dynamicDepthBias && g_backend == Backend::D3D12)
@@ -6193,8 +6293,453 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
 // Runs before the guest thread starts (main.cpp): rebuilds the recorded pipelines' shaders and
 // vertex declarations here, then compiles the pipelines on worker threads. The objects get an extra
 // reference, so the game never frees them and the pointers (part of the pipeline hash) stay valid.
-static void PrecompileRecordedPipelines()
+static bool WantShaderLibraries()
 {
+    if (Debug::Get("NO_SHADER_PRECOMPILE") != nullptr || !g_capabilities.graphicsPipelineLibraryFastLinking)
+        return false;
+    if (Debug::Get("FORCE_SHADER_PRECOMPILE") != nullptr)
+        return true;
+    return g_device->getDescription().vendor == RenderDeviceVendor::NVIDIA;
+}
+
+static bool WantBlockingRecordedCompile()
+{
+    if (Debug::Get("NO_SHADER_PRECOMPILE") != nullptr || Debug::Get("NO_PIPELINE_PRECOMPILE") != nullptr)
+        return false;
+    return g_device->getDescription().vendor == RenderDeviceVendor::NVIDIA;
+}
+
+static std::filesystem::path PipelineCachePath()
+{
+    return GetUserPath() / "pipeline_cache.bin";
+}
+
+static void LoadPipelineCache()
+{
+    std::ifstream file(PipelineCachePath(), std::ios::binary);
+    if (!file)
+        return;
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (!data.empty())
+        g_device->loadPipelineCache(data.data(), data.size());
+}
+
+static void SavePipelineCache()
+{
+    const size_t size = g_device->copyPipelineCache(nullptr, 0);
+    if (size == 0)
+        return;
+    std::vector<uint8_t> data(size);
+    const size_t written = g_device->copyPipelineCache(data.data(), data.size());
+    if (written == 0 || written > data.size())
+        return;
+    data.resize(written);
+    std::ofstream file(PipelineCachePath(), std::ios::binary | std::ios::trunc);
+    if (file)
+        file.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+}
+
+static void FinishCompileProgress()
+{
+    if (g_commandListStates[0])
+    {
+        g_queue->waitForCommandFence(g_commandFences[0].get());
+        g_commandListStates[0] = false;
+    }
+    if (g_presentSerial > 0)
+        WaitForPresents(g_presentSerial);
+    g_uploadAllocators[0].reset();
+    g_frame = 0;
+}
+
+static void PresentCompileProgress(const char* label, uint32_t done, uint32_t total)
+{
+    static auto s_last = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    const bool finished = total > 0 && done >= total;
+    if (!finished && now - s_last < std::chrono::milliseconds(100))
+        return;
+    s_last = now;
+
+    SDL_PumpEvents();
+    if (g_swapChain == nullptr || g_backBuffer == nullptr)
+        return;
+    if (Video::s_viewportWidth == 0)
+        Video::ComputeViewportDimensions();
+    if (g_commandListStates[0])
+    {
+        g_queue->waitForCommandFence(g_commandFences[0].get());
+        g_commandListStates[0] = false;
+    }
+    g_frame = 0;
+    g_uploadAllocators[0].reset();
+    CheckSwapChain();
+    if (!g_swapChainValid)
+        return;
+
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::GetIO().DisplaySize = ImVec2(float(g_swapChain->getWidth()), float(g_swapChain->getHeight()));
+    ImGui::NewFrame();
+    const ImVec2 center(g_swapChain->getWidth() * 0.5f, g_swapChain->getHeight() * 0.5f);
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::Begin("##shader-precompile", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::TextUnformatted(label);
+    const float fraction = total == 0 ? 0.0f : float(done) / float(total);
+    ImGui::ProgressBar(fraction, ImVec2(360.0f, 0.0f));
+    ImGui::Text("%u / %u", done, total);
+    ImGui::End();
+    ImGui::Render();
+
+    auto* swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
+    auto& framebuffer = g_backBuffer->framebuffers[swapChainTexture];
+    if (!framebuffer)
+    {
+        RenderFramebufferDesc fbDesc;
+        fbDesc.colorAttachments = const_cast<const RenderTexture**>(&swapChainTexture);
+        fbDesc.colorAttachmentsCount = 1;
+        framebuffer = g_device->createFramebuffer(fbDesc);
+    }
+
+    auto& commandList = g_commandLists[0];
+    commandList->begin();
+    commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::COLOR_WRITE));
+    commandList->setFramebuffer(framebuffer.get());
+    RenderColor clear;
+    clear.r = 0.02f;
+    clear.g = 0.02f;
+    clear.b = 0.04f;
+    clear.a = 1.0f;
+    commandList->clearColor(0, clear);
+    if (ImGui::GetDrawData() != nullptr && ImGui::GetDrawData()->CmdListsCount != 0)
+        RecordImGui(0, 0);
+    commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));
+    commandList->end();
+
+    const RenderCommandList* lists[] = { commandList.get() };
+    RenderCommandSemaphore* waits[] = { g_acquireSemaphores[0].get() };
+    RenderCommandSemaphore* signals[] = { g_renderSemaphores[g_presentSlot].get() };
+    g_queue->executeCommandLists(lists, 1, waits, 1, signals, 1, g_commandFences[0].get());
+    g_commandListStates[0] = true;
+    if (UsePresentThread())
+    {
+        SignalPresentFence(g_presentFences[g_presentSlot].get());
+        QueuePresent(g_backBufferIndex, g_presentSlot, true);
+    }
+    else
+    {
+        g_swapChainValid = PresentFrame(g_backBufferIndex, g_presentSlot);
+    }
+    g_presentSlot = (g_presentSlot + 1) % NUM_PRESENT_SLOTS;
+    if (g_presentSerial > MAX_QUEUED_PRESENTS)
+        WaitForPresents(g_presentSerial - MAX_QUEUED_PRESENTS);
+}
+
+struct ShaderLibraryKey
+{
+    uint64_t shader = 0;
+    uint32_t specConstants = 0;
+    uint32_t sampleCount = 0;
+    uint32_t flags = 0;
+    bool operator==(const ShaderLibraryKey& other) const
+    {
+        return shader == other.shader && specConstants == other.specConstants && sampleCount == other.sampleCount && flags == other.flags;
+    }
+};
+
+struct ShaderLibraryKeyHash
+{
+    size_t operator()(const ShaderLibraryKey& key) const noexcept
+    {
+        return size_t(XXH3_64bits(&key, sizeof(key)));
+    }
+};
+
+static std::mutex g_shaderLibraryMutex;
+static std::unordered_map<ShaderLibraryKey, std::unique_ptr<RenderPipeline>, ShaderLibraryKeyHash> g_shaderLibraries;
+
+template<typename Create>
+static RenderPipeline* GetShaderLibrary(const ShaderLibraryKey& key, Create&& create)
+{
+    {
+        std::lock_guard lock(g_shaderLibraryMutex);
+        const auto found = g_shaderLibraries.find(key);
+        if (found != g_shaderLibraries.end())
+            return found->second.get();
+    }
+    auto created = create();
+    std::lock_guard lock(g_shaderLibraryMutex);
+    auto& slot = g_shaderLibraries[key];
+    if (slot == nullptr)
+        slot = std::move(created);
+    return slot.get();
+}
+
+static ShaderLibraryKey MakeLibraryKey(const void* shader, uint32_t specConstants, uint32_t sampleCount, uint32_t flags)
+{
+    ShaderLibraryKey key{};
+    key.shader = reinterpret_cast<uintptr_t>(shader);
+    key.specConstants = specConstants;
+    key.sampleCount = sampleCount;
+    key.flags = flags;
+    return key;
+}
+
+static std::unique_ptr<RenderPipeline> MakeStageLibrary(const RenderShader* shader, uint32_t specConstants, uint32_t sampleCount, bool depthClamp, bool alphaToCoverage, uint32_t libraryFlags)
+{
+    RenderGraphicsPipelineDesc desc;
+    desc.pipelineLayout = g_pipelineLayout.get();
+    if (libraryFlags == RenderGraphicsLibraryFlag::PRE_RASTERIZATION)
+        desc.vertexShader = shader;
+    else
+        desc.pixelShader = shader;
+    desc.depthClipEnabled = !depthClamp;
+    desc.dynamicDepthBiasEnabled = true;
+    desc.multisampling.sampleCount = sampleCount != 0 ? sampleCount : uint32_t(RenderSampleCount::COUNT_1);
+    desc.alphaToCoverageEnabled = alphaToCoverage;
+    RenderSpecConstant specConstant;
+    specConstant.value = specConstants;
+    if (specConstants != 0)
+    {
+        desc.specConstants = &specConstant;
+        desc.specConstantsCount = 1;
+    }
+    return g_device->createGraphicsPipelineLibrary(desc, libraryFlags);
+}
+
+static ShaderLibraryKey VertexInputKey(const RenderGraphicsPipelineDesc& desc)
+{
+    std::vector<uint32_t> words;
+    words.push_back(uint32_t(desc.primitiveTopology));
+    words.push_back(desc.inputElementsCount);
+    for (uint32_t i = 0; i < desc.inputElementsCount; i++)
+    {
+        const auto& element = desc.inputElements[i];
+        words.push_back(element.location);
+        words.push_back(uint32_t(element.format));
+        words.push_back(element.slotIndex);
+        words.push_back(element.alignedByteOffset);
+    }
+    words.push_back(desc.inputSlotsCount);
+    for (uint32_t i = 0; i < desc.inputSlotsCount; i++)
+    {
+        words.push_back(desc.inputSlots[i].index);
+        words.push_back(desc.inputSlots[i].stride);
+    }
+    const uint64_t hash = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
+    return MakeLibraryKey(reinterpret_cast<void*>(hash), 0, 0, 0x10u);
+}
+
+static ShaderLibraryKey FragmentOutputKey(const RenderGraphicsPipelineDesc& desc)
+{
+    std::vector<uint32_t> words;
+    words.push_back(desc.renderTargetCount);
+    words.push_back(uint32_t(desc.depthTargetFormat));
+    for (uint32_t i = 0; i < desc.renderTargetCount; i++)
+    {
+        const auto& blend = desc.renderTargetBlend[i];
+        words.push_back(uint32_t(desc.renderTargetFormat[i]));
+        words.push_back(blend.blendEnabled ? 1u : 0u);
+        words.push_back(uint32_t(blend.srcBlend));
+        words.push_back(uint32_t(blend.dstBlend));
+        words.push_back(uint32_t(blend.blendOp));
+        words.push_back(uint32_t(blend.srcBlendAlpha));
+        words.push_back(uint32_t(blend.dstBlendAlpha));
+        words.push_back(uint32_t(blend.blendOpAlpha));
+        words.push_back(blend.renderTargetWriteMask);
+    }
+    const uint64_t hash = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
+    return MakeLibraryKey(reinterpret_cast<void*>(hash), 0, 0, 0x20u);
+}
+
+static std::unique_ptr<RenderPipeline> LinkShaderLibraries(const RenderGraphicsPipelineDesc& desc)
+{
+    const uint32_t specConstants = desc.specConstantsCount > 0 && desc.specConstants != nullptr ? desc.specConstants[0].value : 0;
+    const bool depthClamp = !desc.depthClipEnabled;
+    const uint32_t sampleCount = desc.multisampling.sampleCount != 0 ? desc.multisampling.sampleCount : uint32_t(RenderSampleCount::COUNT_1);
+    const uint32_t psSpec = desc.pixelShader != nullptr ? specConstants : 0;
+
+    RenderPipeline* vertexInput = GetShaderLibrary(VertexInputKey(desc), [&] {
+        return g_device->createGraphicsPipelineLibrary(desc, RenderGraphicsLibraryFlag::VERTEX_INPUT);
+    });
+    RenderPipeline* preRaster = GetShaderLibrary(MakeLibraryKey(desc.vertexShader, specConstants, 1, depthClamp ? 1u : 0u), [&] {
+        return MakeStageLibrary(desc.vertexShader, specConstants, 1, depthClamp, false, RenderGraphicsLibraryFlag::PRE_RASTERIZATION);
+    });
+    RenderPipeline* fragment = GetShaderLibrary(MakeLibraryKey(desc.pixelShader, psSpec, sampleCount, desc.alphaToCoverageEnabled ? 2u : 0u), [&] {
+        return MakeStageLibrary(desc.pixelShader, psSpec, sampleCount, false, desc.alphaToCoverageEnabled, RenderGraphicsLibraryFlag::FRAGMENT_SHADER);
+    });
+    RenderPipeline* fragmentOutput = GetShaderLibrary(FragmentOutputKey(desc), [&] {
+        return g_device->createGraphicsPipelineLibrary(desc, RenderGraphicsLibraryFlag::FRAGMENT_OUTPUT);
+    });
+    if (vertexInput == nullptr || preRaster == nullptr || fragment == nullptr || fragmentOutput == nullptr)
+        return nullptr;
+    const RenderPipeline* libraries[] = { vertexInput, preRaster, fragment, fragmentOutput };
+    return g_device->linkGraphicsPipelines(desc, libraries, std::size(libraries));
+}
+
+static int SpirvExecutionModel(const uint8_t* code, size_t size)
+{
+    if (code == nullptr || size < 20)
+        return -1;
+    const auto* words = reinterpret_cast<const uint32_t*>(code);
+    if (words[0] != 0x07230203u)
+        return -1;
+    const size_t count = size / 4;
+    for (size_t i = 5; i < count; )
+    {
+        const uint32_t wordCount = words[i] >> 16;
+        const uint32_t op = words[i] & 0xFFFFu;
+        if (wordCount == 0 || i + wordCount > count)
+            break;
+        if (op == 15 && wordCount >= 2) // OpEntryPoint, then the execution model
+            return int(words[i + 1]);
+        i += wordCount;
+    }
+    return -1;
+}
+
+static void SpecConstantVariants(uint32_t mask, std::vector<uint32_t>& out)
+{
+    out.clear();
+    uint32_t bits[8];
+    uint32_t count = 0;
+    for (uint32_t bit = 0; bit < 32 && count < std::size(bits); bit++)
+    {
+        if (mask & (1u << bit))
+            bits[count++] = 1u << bit;
+    }
+    const uint32_t combinations = 1u << count;
+    for (uint32_t i = 0; i < combinations; i++)
+    {
+        uint32_t value = 0;
+        for (uint32_t bit = 0; bit < count; bit++)
+        {
+            if (i & (1u << bit))
+                value |= bits[bit];
+        }
+        if ((value & SPEC_CONSTANT_ALPHA_TEST) != 0 && (value & SPEC_CONSTANT_ALPHA_TO_COVERAGE) != 0)
+            continue;
+        out.push_back(value);
+    }
+    if (out.empty())
+        out.push_back(0);
+}
+
+struct ShaderLibraryJob
+{
+    const RenderShader* shader = nullptr;
+    uint32_t specConstants = 0;
+    uint32_t sampleCount = 1;
+    bool depthClamp = false;
+    bool fragment = false;
+};
+
+static void CompileShaderLibraries()
+{
+    if (g_shaderCache == nullptr || g_shaderCacheEntryCount == 0)
+        return;
+
+    std::vector<ShaderLibraryJob> jobs;
+    std::vector<uint32_t> variants;
+    uint32_t skipped = 0;
+    for (size_t i = 0; i < g_shaderCacheEntryCount; i++)
+    {
+        ShaderCacheEntry* entry = &g_shaderCacheEntries[i];
+        const uint8_t* compressed = g_shaderCache.get() + entry->spirvOffset;
+        std::vector<uint8_t> decoded(smolv::GetDecodedBufferSize(compressed, entry->spirvSize));
+        if (!smolv::Decode(compressed, entry->spirvSize, decoded.data(), decoded.size()))
+        {
+            skipped++;
+            continue;
+        }
+        const int model = SpirvExecutionModel(decoded.data(), decoded.size());
+        if (model != 0 && model != 4)
+        {
+            skipped++;
+            continue;
+        }
+        const bool fragment = model == 4;
+        GuestShader* guest = GetGuestShader(entry, fragment ? ResourceType::PixelShader : ResourceType::VertexShader);
+        if (GetOrLinkShader(guest, 0) == nullptr)
+        {
+            skipped++;
+            continue;
+        }
+        SpecConstantVariants(entry->specConstantsMask, variants);
+        if (fragment)
+        {
+            for (uint32_t spec : variants)
+            {
+                for (uint32_t samples : { uint32_t(RenderSampleCount::COUNT_1), uint32_t(RenderSampleCount::COUNT_2), uint32_t(RenderSampleCount::COUNT_4) })
+                    jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, samples, false, true });
+            }
+        }
+        else
+        {
+            for (uint32_t spec : variants)
+            {
+                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, 1, false, false });
+                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, 1, true, false });
+            }
+        }
+    }
+    for (uint32_t samples : { uint32_t(RenderSampleCount::COUNT_1), uint32_t(RenderSampleCount::COUNT_2), uint32_t(RenderSampleCount::COUNT_4) })
+        jobs.push_back(ShaderLibraryJob{ nullptr, 0, samples, false, true });
+
+    const uint32_t total = uint32_t(jobs.size());
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+    LOGF_IMPL(Utility, "Video", "compiling {} shader libraries on {} threads ({} shaders skipped)", total, threads, skipped);
+    const auto start = std::chrono::steady_clock::now();
+    std::atomic<uint32_t> next{ 0 };
+    std::atomic<uint32_t> done{ 0 };
+    std::atomic<uint32_t> running{ threads };
+    for (uint32_t i = 0; i < threads; i++)
+    {
+        std::thread([&]
+        {
+            while (true)
+            {
+                const uint32_t index = next++;
+                if (index >= total)
+                    break;
+                const ShaderLibraryJob& job = jobs[index];
+                // Must match LinkShaderLibraries: fragment flags 0 (alpha-to-coverage is created on link),
+                // vertex flags 1 when depth clamp is on.
+                const uint32_t flags = job.fragment ? 0u : (job.depthClamp ? 1u : 0u);
+                const uint32_t samples = job.fragment ? job.sampleCount : 1u;
+                const ShaderLibraryKey key = MakeLibraryKey(job.shader, job.specConstants, samples, flags);
+                const uint32_t libraryFlags = job.fragment ? RenderGraphicsLibraryFlag::FRAGMENT_SHADER : RenderGraphicsLibraryFlag::PRE_RASTERIZATION;
+                GetShaderLibrary(key, [&] {
+                    return MakeStageLibrary(job.shader, job.specConstants, job.sampleCount, job.depthClamp, false, libraryFlags);
+                });
+                done++;
+            }
+            running--;
+        }).detach();
+    }
+    while (running.load() != 0)
+    {
+        PresentCompileProgress("Compiling shaders", done.load(), total);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    PresentCompileProgress("Compiling shaders", total, total);
+    LOGF_IMPL(Utility, "Video", "compiled {} shader libraries in {:.0f} ms", total,
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+}
+
+static bool g_recordedParsed = false;
+
+static void StartRecordedPipelineWorkers();
+
+static void PrecompileRecordedPipelines(bool startWorkers)
+{
+    if (g_recordedParsed)
+    {
+        if (startWorkers)
+            StartRecordedPipelineWorkers();
+        return;
+    }
+    g_recordedParsed = true;
+
     if (Debug::Get("NO_PIPELINE_PRECOMPILE") != nullptr)
         return;
 
@@ -6258,6 +6803,10 @@ static void PrecompileRecordedPipelines()
         elements.back().stream = 0xFF; // D3DDECL_END, whatever the file says
         elements.back().type = D3DDECLTYPE_UNUSED;
         entry.state.vertexDeclaration = CreateVertexDeclarationWithoutAddRef(elements.data()); // adds a reference
+        // The render thread hashes the sanitized state. With shader libraries that also canonicalizes
+        // the dynamic depth, stencil and cull fields, so the recorded pipeline is the one it will look up.
+        if (g_useShaderLibraries)
+            SanitizePipelineState(entry.state);
 
         entry.hash = XXH3_64bits(&entry.state, sizeof(entry.state));
         if (g_precompiledIndex.emplace(entry.hash, g_precompiled.size()).second)
@@ -6274,21 +6823,31 @@ static void PrecompileRecordedPipelines()
     if (g_precompiled.empty())
         return;
 
-    const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
-    LOGF_IMPL(Utility, "Video", "precompiling {} recorded pipelines on {} threads ({} skipped: shaders not in this build)",
-        g_precompiled.size(), threads, skipped);
+    LOGF_IMPL(Utility, "Video", "recorded pipelines: {} ready, {} skipped (shaders not in this build)", g_precompiled.size(), skipped);
 
-    static std::atomic<size_t> s_next, s_compiled;
-    static std::atomic<uint32_t> s_running;
-    static const auto s_start = std::chrono::steady_clock::now();
-    s_running = threads;
+    if (startWorkers)
+        StartRecordedPipelineWorkers();
+}
+
+static void StartRecordedPipelineWorkers()
+{
+    if (g_precompiled.empty() || g_recordedRunning.load() != 0)
+        return;
+
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+    LOGF_IMPL(Utility, "Video", "precompiling {} recorded pipelines on {} threads", g_precompiled.size(), threads);
+
+    g_recordedNext = 0;
+    g_recordedCompiled = 0;
+    g_recordedRunning = threads;
+    const auto start = std::chrono::steady_clock::now();
     for (uint32_t i = 0; i < threads; i++)
     {
-        std::thread([]
+        std::thread([start]
         {
             while (true)
             {
-                const size_t index = s_next++;
+                const size_t index = g_recordedNext++;
                 if (index >= g_precompiled.size())
                     break;
                 auto& entry = g_precompiled[index];
@@ -6305,15 +6864,29 @@ static void PrecompileRecordedPipelines()
                     entry.status = PrecompiledPipeline::Status::Done;
                 }
                 g_precompileDone.notify_all();
-                s_compiled++;
+                g_recordedCompiled++;
             }
-            if (--s_running == 0)
+            if (--g_recordedRunning == 0)
             {
-                LOGF_IMPL(Utility, "Video", "precompiled {} pipelines in {:.0f} ms", s_compiled.load(),
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s_start).count());
+                LOGF_IMPL(Utility, "Video", "precompiled {} pipelines in {:.0f} ms", g_recordedCompiled.load(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+                SavePipelineCache();
             }
         }).detach();
     }
+}
+
+static void WaitForRecordedPipelines(const char* label)
+{
+    if (g_recordedRunning.load() == 0)
+        return;
+    const uint32_t total = uint32_t(g_precompiled.size());
+    while (g_recordedRunning.load() != 0)
+    {
+        PresentCompileProgress(label, uint32_t(g_recordedCompiled.load()), total);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    PresentCompileProgress(label, total, total);
 }
 
 static GuestShader* CreateVertexShader(const be<uint32_t>* function) 
