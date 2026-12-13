@@ -20,6 +20,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_TRACE_VERTICES=<name>` | in traced frames, log every vertex (stream 0, guest words) and the indices of draws whose vertex shader name contains this |
 | `XENOS_SHADOW_MAP_SCALE=<scale>` | scale of the sun shadow map instead of the automatic one (the scene's resolution scale, at most 2): `1` the guest 1280 map, `0` the scene's scale (issue #48) |
 | `XENOS_SHADOW_HOST_HALF_PIXEL` | offset the sun shadow map geometry by half a host pixel again (old behaviour: a shadow wedge through the followed car at 3x, issue #3); live: `shadow_half_pixel` |
+| `XENOS_INTERPOLANT_SHIFT_ALL` | shift the pixel shader interpolants of every draw at scales above 1, not only of draws that sample a resolve (old behaviour: lines along the radar map's tile edges at 3x, issue #12) |
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |
 | `XENOS_LIGHT_LOG` | one `lights f<n>:` line per frame: the camera (VS c12-c15 of the deferred base pass) and every deferred light volume draw, the stencil-marking draws (colour mask 0) included (pass: `25`, `26`, `27`, `30`, `33`, `35`, `49`; type, position, radius, direction, cone, colour, scissor, depth control, colour mask, vertex-stream and light-constant hashes), to follow the game's light selection over a replay |

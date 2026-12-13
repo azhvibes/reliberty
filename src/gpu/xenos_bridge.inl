@@ -3180,6 +3180,7 @@ namespace XenosBridge
         float halfPixelX, halfPixelY; // D3D9 half-pixel offset in NDC (0: none)
         bool halfPixelFromFramebuffer; // old behaviour: from the framebuffer size
         bool guestHalfPixel; // geometry offset by half a guest pixel, not half a host pixel (sun shadow map geometry)
+        bool interpolantShift; // the pixel shader samples a resolve: shift its interpolants (g_InterpolantShift)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
         uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
         bool shadowFilter; float shadowBias; // sun shadow compares (g_ShadowFilter, g_ShadowBias)
@@ -3586,9 +3587,10 @@ namespace XenosBridge
         // guest pixel, or every pass reading a scaled texture with screen-mapped coordinates is
         // off by (scale - 1) / 2 host pixels and chained passes (the separable blurs, the screen
         // space shadow filtering) drift: a ghost layer around near objects at 4K. Pixel shaders
-        // shift their interpolants by the rest (g_InterpolantShift).
+        // shift their interpolants by the rest (g_InterpolantShift), in draws that sample a resolve
+        // (args.interpolantShift).
         {
-            const float rest = -0.5f * (scale - 1.0f);
+            const float rest = args.interpolantShift ? -0.5f * (scale - 1.0f) : 0.0f;
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.interpolantShift[0], args.halfPixelX != 0.0f ? rest : 0.0f);
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.interpolantShift[1], args.halfPixelY != 0.0f ? rest : 0.0f);
         }
@@ -5033,6 +5035,22 @@ namespace XenosBridge
         }
         it->second = mask != 0 ? mask : 0xFFFF;
         return it->second;
+    }
+
+    // Whether a fetch constant the pixel shader declares points at a resolve (render target
+    // contents), not a texture the game loaded.
+    static bool PixelShaderSamplesResolve(const uint8_t* container)
+    {
+        const uint32_t samplerMask = PixelShaderSamplerMask(container);
+        for (uint32_t slot = 0; slot < 16; slot++)
+        {
+            if ((samplerMask & (1u << slot)) == 0)
+                continue;
+            const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + slot * 6), fetch1 = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 1);
+            if ((fetch0 & 3) == 2 && g_resolveByAddress.count(fetch1 & 0x1FFFF000) != 0)
+                return true;
+        }
+        return false;
     }
 
     static bool DrawWatchRange(uint32_t address, uint32_t size)
@@ -6735,6 +6753,16 @@ namespace XenosBridge
             // The colour-mode casters (zero colour mask, issue #48) are the same geometry.
             const bool sunShadowGeometry = shadowMapGeometry || (sunShadowDraw && g_sunShadowPass == SunShadowPass::Casters);
             args.guestHalfPixel = sunShadowGeometry && !s_shadowHostHalfPixel && args.viewport.width > 0.0f && args.viewport.width == args.viewport.height;
+
+            // The interpolant shift (g_InterpolantShift, ProcDraw) is for passes that read resolves
+            // with screen-mapped coordinates. Anywhere else it moves the texture coordinates against
+            // the rasterised edges: at 3x the first host column/row of a quad samples one host pixel
+            // before its edge. The radar map tiles (gta_im, 512x512, wrap addressing, coordinates
+            // inset by half a texel) then filtered in the tile's opposite edge: lines along every
+            // tile edge in the minimap and Pause > Map (issue #12). Draws that sample no resolve
+            // keep their interpolants. RELIBERTY_XENOS_INTERPOLANT_SHIFT_ALL=1: every draw (A/B).
+            static const bool s_interpolantShiftAll = Debug::Get("XENOS_INTERPOLANT_SHIFT_ALL") != nullptr;
+            args.interpolantShift = s_interpolantShiftAll || PixelShaderSamplesResolve(psContainer);
         }
         // The final composites (rage_postfx/12-19; /22 is another final pass variant): what the
         // edge anti-aliasing feeds below, and where temporal AA accumulates.
