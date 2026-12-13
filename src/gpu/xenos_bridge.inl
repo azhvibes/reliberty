@@ -1702,6 +1702,10 @@ namespace XenosBridge
         float halfPixelX, halfPixelY; // the composite draw's D3D9 half-pixel offset (NDC, see DrawArgs)
         float jitterX, jitterY;       // this frame's jitter, guest pixels (screen x right, y down)
         bool reset;                   // no history this frame (first frame, scene cut, toggle)
+        // Guest pixels from the top-left corner that the composite covers (its viewport within the
+        // scissor). The EDRAM surface is square (1280x1280 at the screen's pitch): accumulating all
+        // of it shaded and copied 3840x3840 at 4K, 44 % of it rows below the screen.
+        uint32_t width, height;
     };
 
     // Layout of the pass's constants (SharedConstants root descriptor; see xenos_taa_ps).
@@ -1772,9 +1776,19 @@ namespace XenosBridge
             pipelines.copy = ::g_device->createGraphicsPipeline(desc);
         }
 
-        const uint32_t width = ScaledSize(args.target->width, args.target->scale);
-        const uint32_t height = ScaledSize(args.target->height, args.target->scale);
+        const uint32_t width = ScaledSize(args.width, args.target->scale);
+        const uint32_t height = ScaledSize(args.height, args.target->scale);
         bool reset = args.reset;
+        // Outside the old area the history holds stale pixels: start over when the area changes.
+        static uint32_t s_lastWidth = 0, s_lastHeight = 0;
+        if (width != s_lastWidth || height != s_lastHeight)
+        {
+            LOGF_IMPL(Utility, "Xenos", "temporal AA: area {}x{} (surface {}x{})", width, height,
+                ScaledSize(args.target->width, args.target->scale), ScaledSize(args.target->height, args.target->scale));
+            s_lastWidth = width;
+            s_lastHeight = height;
+            reset = true;
+        }
         if (g_taaHistory[0] == nullptr || g_taaHistory[0]->width != args.target->width ||
             g_taaHistory[0]->height != args.target->height || g_taaHistory[0]->scale != args.target->scale ||
             g_taaHistory[0]->format != format)
@@ -1793,7 +1807,9 @@ namespace XenosBridge
             auto allocate = [&]()
             {
                 auto* texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width, height, 1,
+                // Full surface size: the accumulation framebuffer pairs the history with the target.
+                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(
+                    ScaledSize(args.target->width, args.target->scale), ScaledSize(args.target->height, args.target->scale), 1,
                     format, RenderTextureFlag::RENDER_TARGET));
                 texture->texture = texture->textureHolder.get();
                 texture->width = args.target->width;
@@ -6850,6 +6866,13 @@ namespace XenosBridge
                     TaaArgs taaArgs{ target, depth, curIt->second,
                         prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second,
                         args.halfPixelX, args.halfPixelY, jittered ? g_taaFrameJitter[0] : 0.0f, jittered ? g_taaFrameJitter[1] : 0.0f, reset };
+                    const auto extent = [](float viewportEnd, int32_t scissorEnd, uint32_t size)
+                    {
+                        const uint32_t end = viewportEnd > 0.0f ? uint32_t(std::ceil(viewportEnd)) : size;
+                        return std::clamp(std::min(end, scissorEnd > 0 ? uint32_t(scissorEnd) : size), 1u, size);
+                    };
+                    taaArgs.width = extent(args.viewport.x + args.viewport.width, args.scissor.right, target->width);
+                    taaArgs.height = extent(args.viewport.y + args.viewport.height, args.scissor.bottom, target->height);
                     auto& taaCmd = queue.enqueue();
                     taaCmd.type = RenderCommandType::XenosTaa;
                     taaCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&taaArgs, sizeof(taaArgs));
