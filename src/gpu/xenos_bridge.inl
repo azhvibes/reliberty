@@ -3398,6 +3398,7 @@ namespace XenosBridge
         // Nothing to render into (no color writes, depth and stencil off): skip.
         if (args.colorWriteEnable == 0 && args.extraTargets[0] == nullptr && !args.zEnable && !args.stencilEnable)
             return;
+        MaybeSplitSubmit();
         const bool dumpLight = FrameDumpIsLight(args.colorWriteEnable);
         if (dumpLight)
         {
@@ -7428,6 +7429,16 @@ void Video::XenosSwap()
                     text == "immediate" ? VK_PRESENT_MODE_IMMEDIATE_KHR : -1;
             }
             g_presentModeRequest = presentMode;
+
+            uint32_t splitDraws = 200;
+            if (FILE* f = OpenHostFile(Debug::Live("submit_split"), "r"))
+            {
+                if (fscanf(f, "%u", &splitDraws) != 1)
+                    splitDraws = 200;
+                fclose(f);
+            }
+            if (g_submitSplitDraws.exchange(splitDraws) != splitDraws)
+                LOGF_IMPL(Utility, "Xenos", "frame submitted in parts of {} draws{}", splitDraws, splitDraws == 0 ? " (off: one job)" : "");
 
             bool foliagePrepass = true;
             if (FILE* f = OpenHostFile(Debug::Live("foliage_prepass"), "r"))

@@ -478,6 +478,7 @@ static uint32_t g_nextFrame = 1;
 static std::unique_ptr<RenderCommandQueue> g_queue;
 static std::unique_ptr<RenderCommandList> g_commandLists[NUM_FRAMES];
 static std::unique_ptr<RenderCommandList> g_presentCommandLists[NUM_FRAMES]; // the frame's swap chain blit
+static uint32_t g_frameSubmits = 0; // parts of the current frame sent early (SplitSubmit)
 static std::unique_ptr<RenderCommandFence> g_commandFences[NUM_FRAMES];
 static std::unique_ptr<RenderQueryPool> g_queryPools[NUM_FRAMES];
 static bool g_commandListStates[NUM_FRAMES];
@@ -3719,6 +3720,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
     // Only the blit into the image (and ImGui over it) waits for the acquire now.
     g_queue->executeCommandLists(sceneList.get());
     DisplaySync::Timeline("submit", g_renderFrameIndex);
+    DisplaySync::Timeline("parts", g_frameSubmits + 1);
 
     g_swapChainAcquireProfiler.Begin();
     g_swapChainValid = AcquireBackBuffer();
@@ -3847,9 +3849,56 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
     g_executedCommandList.notify_one();
 }
 
+// A frame submitted as one job keeps the GPU to itself until it ends: the kernel schedules jobs
+// whole, so the compositor's work waits behind it. gamescope (HDR or scaled output) composites
+// every refresh and under the full frame finished 8-9 ms late instead of 2.4, missing every other
+// refresh (frames shown 1/2/3 refreshes; with its 60 fps limiter the game fell to 40). The frame
+// is now sent in parts of g_submitSplitDraws draws (live file submit_split, 0 = one job).
+static std::atomic<uint32_t> g_submitSplitDraws{ 200 };
+static uint32_t g_drawsSinceSubmit = 0;
+static std::vector<std::unique_ptr<RenderCommandList>> g_splitCommandLists[NUM_FRAMES];
+static uint32_t g_splitCommandListsUsed[NUM_FRAMES];
+
+// Sends the frame's commands so far to the GPU and continues the frame in another command list
+// (render thread, between draws). The lists of a frame slot are all done when its fence is.
+static void SplitSubmit()
+{
+    auto& commandList = g_commandLists[g_frame];
+    commandList->end();
+    g_queue->executeCommandLists(commandList.get());
+    ++g_frameSubmits;
+
+    auto& pool = g_splitCommandLists[g_frame];
+    uint32_t& used = g_splitCommandListsUsed[g_frame];
+    if (used == pool.size())
+        pool.push_back(g_queue->createCommandList());
+    std::swap(commandList, pool[used++]);
+
+    commandList->begin();
+    commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 1);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
+    commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
+    commandList->setGraphicsDescriptorSet(g_conditionalSurveyDescriptorSet.get(), 4);
+    g_dirtyStates = DirtyStates(true);
+    g_framebuffer = nullptr;
+    g_drawsSinceSubmit = 0;
+}
+
+static void MaybeSplitSubmit()
+{
+    const uint32_t splitDraws = g_submitSplitDraws.load(std::memory_order_relaxed);
+    if (splitDraws != 0 && ++g_drawsSinceSubmit >= splitDraws)
+        SplitSubmit();
+}
+
 static void ProcBeginCommandList(const RenderCommand& cmd)
 {
     DestructTempResources();
+    g_splitCommandListsUsed[g_frame] = 0;
+    g_drawsSinceSubmit = 0;
+    g_frameSubmits = 0;
     BeginCommandList();
 }
 

@@ -2402,3 +2402,10 @@ The image is now acquired by the render thread when the frame is submitted: the 
 GPU first, then the acquire, then a small command list with the blit into the image (and ImGui
 over it) that waits on the acquire semaphore. The next frame's commands are read while the GPU
 renders this one.
+
+That was not all of it: with the limiter off (or at 120) the same spot ran at 60 but choppy, frames
+shown for 1, 2 and 3 refreshes. gamescope's `vblank_debug` (`gamescopectl vblank_debug 1`) showed
+its composite (HDR output) taking 7.7-9.5 ms instead of its usual 2.4 and missing about every
+other vblank. The kernel runs GPU jobs whole, and the game's frame was one ~14 ms job, so the
+compositor's work waited behind it. The frame is now sent in parts of 200 draws (live file
+`submit_split`), so the compositor gets the GPU between parts.
