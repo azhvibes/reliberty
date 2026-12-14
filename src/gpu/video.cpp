@@ -1969,12 +1969,14 @@ static void PresentThread()
         if (job.submitted)
             g_queue->waitForCommandFence(g_presentFences[job.slot].get());
         s_fenceMs += msSince(start);
+        DisplaySync::Timeline("gpudone", job.serial);
         if (job.ready == 0)
             job.ready = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 
         start = std::chrono::steady_clock::now();
         DisplaySync::BeforePresent(Config::VSync, job.ready, StampNextReady);
         s_holdMs += msSince(start);
+        DisplaySync::Timeline("release", job.serial);
 
         start = std::chrono::steady_clock::now();
         if (!PresentFrame(job.backBuffer, job.slot))
@@ -3350,6 +3352,7 @@ void Video::Present()
 {
     static uint32_t s_presentCount = 0;
     ++s_presentCount;
+    DisplaySync::Timeline("present", s_presentCount);
     if (s_presentCount <= 5 || (s_presentCount % 600) == 0)
     {
         LOGF_WARNING("Video::Present called #{} (swapChainValid={})", s_presentCount, g_swapChainValid);
@@ -3759,6 +3762,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 
         if (UsePresentThread())
             SignalPresentFence(g_presentFences[g_presentSlot].get());
+        DisplaySync::Timeline("submit", g_renderFrameIndex);
     }
     else
     {

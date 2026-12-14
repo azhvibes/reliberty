@@ -960,6 +960,7 @@ namespace
             next = DisplaySync::NextVblank(next);
             DisplaySync::WaitUntil(next);
             DispatchInterrupt(0, 2);
+            DisplaySync::Timeline("vblank");
         }
     }
 

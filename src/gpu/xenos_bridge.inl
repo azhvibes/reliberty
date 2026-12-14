@@ -7417,6 +7417,8 @@ void Video::XenosSwap()
                 g_profileRequest = text == "draws" ? 2 : 1;
             }
 
+            DisplaySync::SetTimeline(std::filesystem::exists(Debug::Live("frame_timeline"), ec));
+
             bool foliagePrepass = true;
             if (FILE* f = OpenHostFile(Debug::Live("foliage_prepass"), "r"))
             {
