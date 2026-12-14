@@ -487,6 +487,26 @@ namespace
         TeleportTo(v[0], v[1], count >= 3 ? std::optional(v[2]) : std::nullopt, count >= 4 ? std::optional(v[3]) : std::nullopt);
     }
 
+    // A stopped clock ("<hh> <mm> freeze", the cheats menu's "Stop the clock"). FORCE_TIME_OF_DAY
+    // holds the time the game shows and lights the scene with, but the game clock runs on under
+    // it from wherever it was, and street lamps follow that clock: with a save from 18:24 frozen at
+    // 09:00, the park's 63 lamp lights came on two minutes later in full sun (3 ms of the GPU at
+    // 4K). No command stops the clock, so it is set to the frozen time as well and set again once
+    // a second (HoldFrozenClock, from WAIT).
+    std::optional<std::pair<int, int>> g_frozenTime;
+
+    void HoldFrozenClock()
+    {
+        if (!g_frozenTime)
+            return;
+        static auto s_next = std::chrono::steady_clock::time_point{};
+        if (const auto now = std::chrono::steady_clock::now(); now >= s_next)
+        {
+            s_next = now + std::chrono::seconds(1);
+            Run("SET_TIME_OF_DAY", { Int(g_frozenTime->first), Int(g_frozenTime->second) });
+        }
+    }
+
     // "<hh> <mm> [freeze]" or "release": the clock runs on from that time, or stays there.
     void Time(const std::string& text)
     {
@@ -495,6 +515,7 @@ namespace
         stream >> first;
         if (first == "release")
         {
+            g_frozenTime.reset();
             Run("RELEASE_TIME_OF_DAY", {});
             LOG_IMPL(Utility, "Script", "time: released");
             return;
@@ -510,10 +531,13 @@ namespace
         const bool freeze = mode == "freeze";
         if (freeze)
         {
+            Run("SET_TIME_OF_DAY", { Int(hour), Int(minute) });
             Run("FORCE_TIME_OF_DAY", { Int(hour), Int(minute) });
+            g_frozenTime = std::pair(hour, minute);
         }
         else
         {
+            g_frozenTime.reset();
             Run("RELEASE_TIME_OF_DAY", {});
             Run("SET_TIME_OF_DAY", { Int(hour), Int(minute) });
         }
@@ -1012,6 +1036,7 @@ PPC_FUNC(sub_827D4F00)
             PollLive();
         }
         RunPosted();
+        HoldFrozenClock();
         Cheats::Step();
         if (!Debug::kEnabled)
         {
