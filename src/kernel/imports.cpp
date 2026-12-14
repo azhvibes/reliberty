@@ -13,6 +13,7 @@
 #include <cpu/guest_thread.h>
 #include <apu/audio.h>
 #include <gpu/video.h>
+#include <gpu/display_sync.h>
 #include <ui/game_window.h>
 #include <kernel/xex_aes_key.h>
 #include <kernel/guest_time.h>
@@ -3824,6 +3825,7 @@ bool VdPersistDisplay(uint32_t a1, uint32_t* a2)
 
 void VdSwap(uint32_t bufferPtr)
 {
+    DisplaySync::Timeline("vdswap");
     // The caller reserved 64 dwords in its command buffer for the swap packet.
     GpuCP::WriteSwapPacket(bufferPtr);
 
@@ -6190,6 +6192,23 @@ PPC_FUNC(sub_828E29E8)
 PPC_FUNC_IMPL(__imp__sub_829CFED0);
 PPC_FUNC(sub_829CFED0)
 {
+    if (DisplaySync::TimelineEnabled())
+    {
+        // Runs of checks from one wait loop (by return address): logged when the next run starts.
+        thread_local auto t_start = std::chrono::steady_clock::time_point{}, t_last = t_start;
+        thread_local uint32_t t_lr = 0;
+        const auto now = std::chrono::steady_clock::now();
+        if (uint32_t(ctx.lr) != t_lr || now - t_last > std::chrono::milliseconds(1))
+        {
+            if (t_lr != 0 && t_last - t_start > std::chrono::microseconds(300))
+                LOGF_IMPL(Utility, "Timeline", "{:.3f} gpuwait {:08X} {:.2f} ms",
+                    std::chrono::duration<double, std::milli>(t_start.time_since_epoch()).count(), t_lr,
+                    std::chrono::duration<double, std::milli>(t_last - t_start).count());
+            t_start = now;
+            t_lr = uint32_t(ctx.lr);
+        }
+        t_last = now;
+    }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
     __imp__sub_829CFED0(ctx, base);
 }

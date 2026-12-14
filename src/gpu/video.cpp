@@ -293,17 +293,33 @@ static void MaybeTriggerRenderDocCapture()
 }
 #endif
 // RELIBERTY_GPU_PROFILE_FRAME=<n>: GPU timestamps at every framebuffer change of render frame n,
-// logged per pass once the frame finished on the GPU.
-static constexpr uint32_t kProfileQueries = 1024;
+// logged per pass once the frame finished on the GPU. With RELIBERTY_GPU_PROFILE_DRAWS also after
+// every Xenos draw, logged as totals per shader pair (time between the end of the previous draw or
+// pass and the end of this one, so state changes and bubbles count towards the next draw).
+static constexpr uint32_t kProfileQueries = 8192;
 static std::unique_ptr<RenderQueryPool> g_profilePool;
 static std::vector<std::string> g_profileLabels; // label of the pass starting at query i
 static int32_t g_profileSlot = -1;               // frame slot holding the profile, -1 none
 static std::atomic<bool> g_profileRecorded{ false };
+// Dev builds: the live file gpu_profile profiles the next frame of a running game the same way
+// (contents "draws": with the per-draw timestamps); set by the command processor's live checks.
+static std::atomic<uint32_t> g_profileRequest{ 0 }; // 1: passes, 2: passes and draws
+static uint32_t g_liveProfileFrame = ~0u;
+static bool g_liveProfileDraws = false;
 static uint32_t ProfileFrame()
 {
     static const uint32_t s_frame = [] { const char* v = Debug::Get("GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
-    return s_frame;
+    return s_frame != ~0u ? s_frame : g_liveProfileFrame;
 }
+struct ProfileDrawInfo
+{
+    uint32_t query; // the timestamp after the draw
+    const char* vs;
+    const char* ps;
+    uint32_t count; // indices or vertices
+};
+static std::vector<ProfileDrawInfo> g_profileDraws;
+static void ProfileDraw(const char* vs, const char* ps, uint32_t count);
 
 // Per-frame render thread counters, logged with the frame stats.
 static struct
@@ -461,6 +477,8 @@ static uint32_t g_nextFrame = 1;
 
 static std::unique_ptr<RenderCommandQueue> g_queue;
 static std::unique_ptr<RenderCommandList> g_commandLists[NUM_FRAMES];
+static std::unique_ptr<RenderCommandList> g_presentCommandLists[NUM_FRAMES]; // the frame's swap chain blit
+static uint32_t g_frameSubmits = 0; // parts of the current frame sent early (SplitSubmit)
 static std::unique_ptr<RenderCommandFence> g_commandFences[NUM_FRAMES];
 static std::unique_ptr<RenderQueryPool> g_queryPools[NUM_FRAMES];
 static bool g_commandListStates[NUM_FRAMES];
@@ -1953,12 +1971,14 @@ static void PresentThread()
         if (job.submitted)
             g_queue->waitForCommandFence(g_presentFences[job.slot].get());
         s_fenceMs += msSince(start);
+        DisplaySync::Timeline("gpudone", job.serial);
         if (job.ready == 0)
             job.ready = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 
         start = std::chrono::steady_clock::now();
         DisplaySync::BeforePresent(Config::VSync, job.ready, StampNextReady);
         s_holdMs += msSince(start);
+        DisplaySync::Timeline("release", job.serial);
 
         start = std::chrono::steady_clock::now();
         if (!PresentFrame(job.backBuffer, job.slot))
@@ -2039,9 +2059,40 @@ static bool AcquireBackBuffer()
     return g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
 }
 
-static void CheckSwapChain()
+// Present mode override (live file present_mode: fifo, mailbox or immediate; missing = the VSync
+// setting). FIFO lets the Wayland WSI hold the acquire until the compositor has shown the previous
+// frame, on top of DisplaySync's own pacing.
+static std::atomic<int> g_presentModeRequest{ -1 };
+
+static void ApplyPresentMode()
+{
+    const int request = g_presentModeRequest.load(std::memory_order_relaxed);
+    if (request < 0 || g_backend == Backend::D3D12)
+        return;
+    auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+    uint32_t count = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(swapChain->commandQueue->device->physicalDevice, swapChain->surface, &count, nullptr);
+    std::vector<VkPresentModeKHR> modes(count);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(swapChain->commandQueue->device->physicalDevice, swapChain->surface, &count, modes.data());
+    const VkPresentModeKHR mode = VkPresentModeKHR(request);
+    if (std::find(modes.begin(), modes.end(), mode) == modes.end())
+    {
+        static int s_logged = -1;
+        if (std::exchange(s_logged, request) != request)
+            LOGF_IMPL(Utility, "Video", "present mode {} not supported by the surface", request);
+        return;
+    }
+    if (swapChain->requiredPresentMode != mode && swapChain->createdPresentMode != mode)
+        LOGF_IMPL(Utility, "Video", "present mode {} (0 immediate, 1 mailbox, 2 fifo)", request);
+    swapChain->requiredPresentMode = mode;
+}
+
+// acquire = false: the frame's image is acquired later, when the frame is submitted
+// (ProcExecuteCommandList).
+static void CheckSwapChain(bool acquire = true)
 {
     g_swapChain->setVsyncEnabled(Config::VSync);
+    ApplyPresentMode();
     g_swapChainValid &= !g_swapChain->needsResize();
     g_swapChainValid &= !g_presentFailed.exchange(false);
 
@@ -2055,7 +2106,7 @@ static void CheckSwapChain()
         g_needsResize = g_swapChainValid;
     }
 
-    if (g_swapChainValid)
+    if (g_swapChainValid && acquire)
     {
         g_swapChainAcquireProfiler.Begin();
         g_swapChainValid = AcquireBackBuffer();
@@ -2134,11 +2185,20 @@ static void BeginCommandList()
     commandList->begin();
     commandList->resetQueryPool(g_queryPools[g_frame].get(), 0, NUM_QUERIES);
     commandList->writeTimestamp(g_queryPools[g_frame].get(), 0);
+    if (g_profileRequest.load(std::memory_order_relaxed) != 0 && !g_profileRecorded)
+    {
+        g_liveProfileDraws = g_profileRequest.exchange(0) == 2;
+        if (g_profilePool == nullptr)
+            g_profilePool = g_device->createQueryPool(kProfileQueries);
+        g_liveProfileFrame = g_renderFrameIndex;
+        LOGF_IMPL(Utility, "Video", "gpu profile of frame {} requested{}", g_renderFrameIndex, g_liveProfileDraws ? " (draws)" : "");
+    }
     if (g_profilePool != nullptr && g_renderFrameIndex == ProfileFrame())
     {
         commandList->resetQueryPool(g_profilePool.get(), 0, kProfileQueries);
         commandList->writeTimestamp(g_profilePool.get(), 0);
         g_profileLabels.assign(1, "frame start");
+        g_profileDraws.clear();
     }
     commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
     commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
@@ -2210,6 +2270,9 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_queue = g_device->createCommandQueue(RenderCommandListType::DIRECT);
 
     for (auto& commandList : g_commandLists)
+        commandList = g_queue->createCommandList();
+
+    for (auto& commandList : g_presentCommandLists)
         commandList = g_queue->createCommandList();
 
     for (auto& commandFence : g_commandFences)
@@ -2473,7 +2536,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_backBuffer->textureHolder = g_device->createTexture(RenderTextureDesc::Texture2D(1, 1, 1, BACKBUFFER_FORMAT, RenderTextureFlag::RENDER_TARGET));
 
     Video::ComputeViewportDimensions();
-    CheckSwapChain();
+    CheckSwapChain(false);
     BeginCommandList();
 
     RenderTextureBarrier blankTextureBarriers[TEXTURE_DESCRIPTOR_NULL_COUNT];
@@ -3325,6 +3388,7 @@ void Video::Present()
 {
     static uint32_t s_presentCount = 0;
     ++s_presentCount;
+    DisplaySync::Timeline("present", s_presentCount);
     if (s_presentCount <= 5 || (s_presentCount % 600) == 0)
     {
         LOGF_WARNING("Video::Present called #{} (swapChainValid={})", s_presentCount, g_swapChainValid);
@@ -3430,8 +3494,72 @@ void Video::Present()
             g_profileSlot = -1;
             g_profilePool->queryResults();
             const uint64_t* t = g_profilePool->getResults();
-            for (size_t i = 0; i + 1 < g_profileLabels.size(); i++)
-                LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {}", i, double(t[i + 1] - t[i]) / 1000000.0, g_profileLabels[i]);
+            if (g_profileDraws.empty())
+            {
+                for (size_t i = 0; i + 1 < g_profileLabels.size(); i++)
+                    LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {}", i, double(t[i + 1] - t[i]) / 1000000.0, g_profileLabels[i]);
+            }
+            else
+            {
+                // Passes: from their framebuffer change to the next one, draws included.
+                std::vector<double> drawMs(g_profileLabels.size(), -1.0);
+                for (const auto& draw : g_profileDraws)
+                    drawMs[draw.query] = double(t[draw.query] - t[draw.query - 1]) / 1000000.0;
+                double passMs = 0.0;
+                size_t passStart = 0, passDraws = 0;
+                struct Total { double ms = 0.0, maxMs = 0.0; uint32_t draws = 0; uint64_t count = 0; };
+                std::map<std::pair<size_t, std::string>, Total> perShader; // by pass, shader pair
+                std::map<std::string, Total> frameShader;
+                size_t pass = 0;
+                for (size_t i = 0; i + 1 < g_profileLabels.size(); i++)
+                {
+                    if (drawMs[i] < 0.0 && i > 0)
+                    {
+                        if (passMs >= 0.05)
+                            LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {} draws  {}", pass, passMs, passDraws, g_profileLabels[passStart]);
+                        passMs = 0.0; passDraws = 0; passStart = i; ++pass;
+                    }
+                    passMs += double(t[i + 1] - t[i]) / 1000000.0;
+                    if (drawMs[i + 1] >= 0.0)
+                        ++passDraws;
+                }
+                if (passMs >= 0.05)
+                    LOGF_IMPL(Utility, "Video", "gpu pass {:3}: {:7.3f} ms  {} draws  {}", pass, passMs, passDraws, g_profileLabels[passStart]);
+                pass = 0;
+                size_t next = 0;
+                for (size_t i = 1; i < g_profileLabels.size(); i++)
+                {
+                    if (drawMs[i] < 0.0)
+                    {
+                        ++pass;
+                        continue;
+                    }
+                    while (g_profileDraws[next].query != i)
+                        ++next;
+                    const auto& draw = g_profileDraws[next];
+                    const std::string key = fmt::format("{}|{}", draw.vs, draw.ps);
+                    for (Total* total : { &perShader[{ pass, key }], &frameShader[key] })
+                    {
+                        total->ms += drawMs[i];
+                        total->maxMs = std::max(total->maxMs, drawMs[i]);
+                        ++total->draws;
+                        total->count += draw.count;
+                    }
+                }
+                std::vector<std::pair<double, std::string>> lines;
+                for (const auto& [key, total] : frameShader)
+                    lines.push_back({ total.ms, fmt::format("{:7.3f} ms  {:4} draws  {:8} indices  max {:.3f}  {}", total.ms, total.draws, total.count, total.maxMs, key) });
+                std::sort(lines.rbegin(), lines.rend());
+                for (size_t i = 0; i < std::min<size_t>(lines.size(), 40); i++)
+                    LOGF_IMPL(Utility, "Video", "gpu shader {}", lines[i].second);
+                lines.clear();
+                for (const auto& [key, total] : perShader)
+                    lines.push_back({ total.ms, fmt::format("pass {:3} {:7.3f} ms  {:4} draws  {:8} indices  max {:.3f}  {}", key.first, total.ms, total.draws, total.count, total.maxMs, key.second) });
+                std::sort(lines.rbegin(), lines.rend());
+                for (size_t i = 0; i < std::min<size_t>(lines.size(), 40); i++)
+                    LOGF_IMPL(Utility, "Video", "gpu pass shader {}", lines[i].second);
+                g_profileDraws.clear();
+            }
             LOGF_IMPL(Utility, "Video", "gpu profile total {:.3f} ms over {} passes", double(t[g_profileLabels.size() - 1] - t[0]) / 1000000.0, g_profileLabels.size() - 1);
         }
         s_gpuMs += g_gpuFrameProfiler.value.load();
@@ -3475,7 +3603,7 @@ void Video::Present()
     g_triangleFanIndexData.reset();
     g_quadIndexData.reset();
 
-    CheckSwapChain();
+    CheckSwapChain(false);
 
     cmd.type = RenderCommandType::BeginCommandList;
     g_renderQueue.enqueue(cmd);
@@ -3557,6 +3685,60 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
 static void ProcExecuteCommandList(const RenderCommand& cmd)
 {    
     struct ResetImGui { ~ResetImGui() { g_imGuiOverSwapChain = false; } } resetImGui;
+
+    auto &sceneList = g_commandLists[g_frame];
+    sceneList->writeTimestamp(g_queryPools[g_frame].get(), 1);
+    if (g_profilePool != nullptr && g_renderFrameIndex == ProfileFrame())
+    {
+        // Every query must be written for the pool's results to become available.
+        for (uint32_t i = uint32_t(g_profileLabels.size()); i < kProfileQueries; i++)
+            sceneList->writeTimestamp(g_profilePool.get(), i);
+        g_profileLabels.push_back("frame end");
+        g_profileSlot = int32_t(g_frame);
+        g_profileRecorded = true;
+    }
+    sceneList->end();
+#ifdef RELIBERTY_DEBUG_TOOLS
+    MaybeTriggerRenderDocCapture();
+#endif
+    ++g_renderFrameIndex;
+
+    if (!g_swapChainValid)
+    {
+        g_queue->executeCommandLists(sceneList.get(), g_commandFences[g_frame].get());
+        g_commandListStates[g_frame] = true;
+        g_executedCommandList = true;
+        g_executedCommandList.notify_one();
+        return;
+    }
+
+    // The scene goes to the GPU before the swap chain image is acquired: the acquire waits until
+    // the display hands an image back (under gamescope, until the previous frame has been
+    // presented). Acquiring it for the next frame at the end of Present() chained the command
+    // processor, and with it the game, to the previous frame's release, so the GPU idled while
+    // the next frame was built; a missed refresh then downclocked the GPU and stuck at 40 fps.
+    // Only the blit into the image (and ImGui over it) waits for the acquire now.
+    g_queue->executeCommandLists(sceneList.get());
+    DisplaySync::Timeline("submit", g_renderFrameIndex);
+    DisplaySync::Timeline("parts", g_frameSubmits + 1);
+
+    g_swapChainAcquireProfiler.Begin();
+    g_swapChainValid = AcquireBackBuffer();
+    g_swapChainAcquireProfiler.End();
+    DisplaySync::Timeline("acquired", g_renderFrameIndex);
+
+    // The blit list stands in for the frame's list while it is recorded (SetRootDescriptor,
+    // RecordImGui and the barrier helpers record into g_commandLists[g_frame]).
+    std::swap(g_commandLists[g_frame], g_presentCommandLists[g_frame]);
+    auto &commandList = g_commandLists[g_frame];
+    commandList->begin();
+    commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 1);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
+    commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
+    commandList->setGraphicsDescriptorSet(g_conditionalSurveyDescriptorSet.get(), 4);
+
     if (g_swapChainValid)
     {
         auto swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
@@ -3618,7 +3800,6 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
                 RenderTextureBarrier(swapChainTexture, RenderTextureLayout::COLOR_WRITE)
             };
 
-            auto &commandList = g_commandLists[g_frame];
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
@@ -3639,22 +3820,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
         }
     }
 
-    auto &commandList = g_commandLists[g_frame];
-    commandList->writeTimestamp(g_queryPools[g_frame].get(), 1);
-    if (g_profilePool != nullptr && g_renderFrameIndex == ProfileFrame())
-    {
-        // Every query must be written for the pool's results to become available.
-        for (uint32_t i = uint32_t(g_profileLabels.size()); i < kProfileQueries; i++)
-            commandList->writeTimestamp(g_profilePool.get(), i);
-        g_profileLabels.push_back("frame end");
-        g_profileSlot = int32_t(g_frame);
-        g_profileRecorded = true;
-    }
     commandList->end();
-#ifdef RELIBERTY_DEBUG_TOOLS
-    MaybeTriggerRenderDocCapture();
-#endif
-    ++g_renderFrameIndex;
 
     if (g_swapChainValid)
     {
@@ -3675,6 +3841,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
     {
         g_queue->executeCommandLists(commandList.get(), g_commandFences[g_frame].get());
     }
+    std::swap(g_commandLists[g_frame], g_presentCommandLists[g_frame]);
 
     g_commandListStates[g_frame] = true;
 
@@ -3682,9 +3849,56 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
     g_executedCommandList.notify_one();
 }
 
+// A frame submitted as one job keeps the GPU to itself until it ends: the kernel schedules jobs
+// whole, so the compositor's work waits behind it. gamescope (HDR or scaled output) composites
+// every refresh and under the full frame finished 8-9 ms late instead of 2.4, missing every other
+// refresh (frames shown 1/2/3 refreshes; with its 60 fps limiter the game fell to 40). The frame
+// is now sent in parts of g_submitSplitDraws draws (live file submit_split, 0 = one job).
+static std::atomic<uint32_t> g_submitSplitDraws{ 200 };
+static uint32_t g_drawsSinceSubmit = 0;
+static std::vector<std::unique_ptr<RenderCommandList>> g_splitCommandLists[NUM_FRAMES];
+static uint32_t g_splitCommandListsUsed[NUM_FRAMES];
+
+// Sends the frame's commands so far to the GPU and continues the frame in another command list
+// (render thread, between draws). The lists of a frame slot are all done when its fence is.
+static void SplitSubmit()
+{
+    auto& commandList = g_commandLists[g_frame];
+    commandList->end();
+    g_queue->executeCommandLists(commandList.get());
+    ++g_frameSubmits;
+
+    auto& pool = g_splitCommandLists[g_frame];
+    uint32_t& used = g_splitCommandListsUsed[g_frame];
+    if (used == pool.size())
+        pool.push_back(g_queue->createCommandList());
+    std::swap(commandList, pool[used++]);
+
+    commandList->begin();
+    commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 1);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
+    commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
+    commandList->setGraphicsDescriptorSet(g_conditionalSurveyDescriptorSet.get(), 4);
+    g_dirtyStates = DirtyStates(true);
+    g_framebuffer = nullptr;
+    g_drawsSinceSubmit = 0;
+}
+
+static void MaybeSplitSubmit()
+{
+    const uint32_t splitDraws = g_submitSplitDraws.load(std::memory_order_relaxed);
+    if (splitDraws != 0 && ++g_drawsSinceSubmit >= splitDraws)
+        SplitSubmit();
+}
+
 static void ProcBeginCommandList(const RenderCommand& cmd)
 {
     DestructTempResources();
+    g_splitCommandListsUsed[g_frame] = 0;
+    g_drawsSinceSubmit = 0;
+    g_frameSubmits = 0;
     BeginCommandList();
 }
 
@@ -4350,6 +4564,16 @@ static void ProcExecutePendingStretchRectCommands(const RenderCommand& cmd)
 }
 
 static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthStencil, bool settingForClear);
+
+static void ProfileDraw(const char* vs, const char* ps, uint32_t count)
+{
+    static const bool s_draws = Debug::Get("GPU_PROFILE_DRAWS") != nullptr;
+    if (!(s_draws || g_liveProfileDraws) || g_profilePool == nullptr || g_renderFrameIndex != ProfileFrame() || g_profileLabels.size() >= kProfileQueries - 1)
+        return;
+    g_profileDraws.push_back({ uint32_t(g_profileLabels.size()), vs, ps, count });
+    g_commandLists[g_frame]->writeTimestamp(g_profilePool.get(), uint32_t(g_profileLabels.size()));
+    g_profileLabels.push_back("draw");
+}
 
 static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStencil, bool settingForClear)
 {

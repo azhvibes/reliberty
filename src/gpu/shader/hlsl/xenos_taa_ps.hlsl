@@ -171,8 +171,11 @@ PSOutput shaderMain(in float4 position : SV_Position)
 
     const int2 p = int2(position.xy);
     const int2 maxP = g_Size.xy - int2(1, 1);
-    const float4 curRaw = current.Load(int3(p, 0));
+    Texture2D<uint4> stencil = g_UintTexture2DDescriptorHeap[g_StencilDescriptor];
 
+    // One pass over the 3x3 around p (each texel loaded once) for the jitter filter, the colour
+    // statistics, the nearest depth and the stencil flags (the pass only shades inside g_Size).
+    //
     // The current frame drew everything shifted by the jitter: pixel p shows the scene at p - j.
     // Its unjittered value is rebuilt from the 3x3 around p + j, weighted by distance
     // (exp(-2.29 d^2), the Blackman-Harris fit of Karis' TAA). Without this, wherever the history
@@ -181,20 +184,45 @@ PSOutput shaderMain(in float4 position : SV_Position)
     // through the Halton pattern. Where the history holds, the raw sample is blended instead:
     // the phases average out there anyway, and the filter would soften the still image (mean
     // Laplacian 1.99 -> 1.72 on the spawn view, 2.88 without TAA).
+    //
+    // The neighbourhood's colour statistics (YCoCg) and its nearest depth: the motion of the
+    // nearest sample is used for the whole 3x3, so a foreground edge brings its own history
+    // along instead of the background's. GTA IV's depth is reversed (far = 0): nearest = max.
     const float2 jitter = g_Jitter * g_Params.x;
+    float4 curRaw = 0.0;
     float4 curSum = 0.0;
     float curWeight = 0.0;
+    float3 m1 = 0.0, m2 = 0.0;
+    float3 lo = 1e9, hi = -1e9;
+    float nearest = -1.0;
+    int2 nearestP = p;
+    bool dynamic = false;
     [unroll]
-    for (int jy = -1; jy <= 1; jy++)
+    for (int y = -1; y <= 1; y++)
     {
         [unroll]
-        for (int jx = -1; jx <= 1; jx++)
+        for (int x = -1; x <= 1; x++)
         {
-            const float2 d = float2(jx, jy) - jitter;
+            const int2 q = clamp(p + int2(x, y), int2(0, 0), maxP);
+            const float4 sample = current.Load(int3(q, 0));
+            if (x == 0 && y == 0)
+                curRaw = sample;
+            const float2 d = float2(x, y) - jitter;
             const float w = exp(-2.29 * dot(d, d));
-            const int2 q = clamp(p + int2(jx, jy), int2(0, 0), g_Size.xy - int2(1, 1));
-            curSum += current.Load(int3(q, 0)) * w;
+            curSum += sample * w;
             curWeight += w;
+            const float3 c = RgbToYCoCg(sample.rgb);
+            m1 += c;
+            m2 += c * c;
+            lo = min(lo, c);
+            hi = max(hi, c);
+            const float depthValue = depth.Load(int3(q, 0)).r;
+            dynamic = dynamic || (stencil.Load(int3(q, 0)).r & 3) != 0;
+            if (depthValue > nearest)
+            {
+                nearest = depthValue;
+                nearestP = q;
+            }
         }
     }
     const float4 curFiltered = float4(max(curSum.rgb / curWeight, 0.0), curRaw.a);
@@ -207,36 +235,6 @@ PSOutput shaderMain(in float4 position : SV_Position)
     bool used = false;
     if ((flags & TAA_FLAG_RESET) == 0 && all(p >= int2(0, 0)) && all(p < g_Size.xy))
     {
-        // The neighbourhood's colour statistics (YCoCg) and its nearest depth: the motion of the
-        // nearest sample is used for the whole 3x3, so a foreground edge brings its own history
-        // along instead of the background's. GTA IV's depth is reversed (far = 0): nearest = max.
-        float3 m1 = 0.0, m2 = 0.0;
-        float3 lo = 1e9, hi = -1e9;
-        float nearest = -1.0;
-        int2 nearestP = p;
-        Texture2D<uint4> stencil = g_UintTexture2DDescriptorHeap[g_StencilDescriptor];
-        bool dynamic = false;
-        [unroll]
-        for (int y = -1; y <= 1; y++)
-        {
-            [unroll]
-            for (int x = -1; x <= 1; x++)
-            {
-                const int2 q = clamp(p + int2(x, y), int2(0, 0), maxP);
-                const float3 c = RgbToYCoCg(current.Load(int3(q, 0)).rgb);
-                m1 += c;
-                m2 += c * c;
-                lo = min(lo, c);
-                hi = max(hi, c);
-                const float d = depth.Load(int3(q, 0)).r;
-                dynamic = dynamic || (stencil.Load(int3(q, 0)).r & 3) != 0;
-                if (d > nearest)
-                {
-                    nearest = d;
-                    nearestP = q;
-                }
-            }
-        }
         const float2 prevPx = Reproject(nearestP, nearest) + float2(p - nearestP);
 
         // Camera reprojection only: above a velocity threshold the history is not trusted.

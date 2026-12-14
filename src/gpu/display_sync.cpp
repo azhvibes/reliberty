@@ -583,4 +583,26 @@ void WaitUntil(int64_t ns)
 {
     SleepUntil(ns);
 }
+
+namespace
+{
+    std::atomic<bool> g_timeline{ false };
+}
+
+void SetTimeline(bool enabled)
+{
+    if (g_timeline.exchange(enabled) != enabled)
+        LOGF_IMPL(Utility, "DisplaySync", "frame timeline {}", enabled ? "on" : "off");
+}
+
+bool TimelineEnabled()
+{
+    return g_timeline.load(std::memory_order_relaxed);
+}
+
+void Timeline(const char* event, int64_t value)
+{
+    if (TimelineEnabled())
+        LOGF_IMPL(Utility, "Timeline", "{:.3f} {} {}", double(Now()) / 1e6, event, value);
+}
 }
