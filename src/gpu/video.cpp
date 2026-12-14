@@ -301,10 +301,15 @@ static std::unique_ptr<RenderQueryPool> g_profilePool;
 static std::vector<std::string> g_profileLabels; // label of the pass starting at query i
 static int32_t g_profileSlot = -1;               // frame slot holding the profile, -1 none
 static std::atomic<bool> g_profileRecorded{ false };
+// Dev builds: the live file gpu_profile profiles the next frame of a running game the same way
+// (contents "draws": with the per-draw timestamps); set by the command processor's live checks.
+static std::atomic<uint32_t> g_profileRequest{ 0 }; // 1: passes, 2: passes and draws
+static uint32_t g_liveProfileFrame = ~0u;
+static bool g_liveProfileDraws = false;
 static uint32_t ProfileFrame()
 {
     static const uint32_t s_frame = [] { const char* v = Debug::Get("GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
-    return s_frame;
+    return s_frame != ~0u ? s_frame : g_liveProfileFrame;
 }
 struct ProfileDrawInfo
 {
@@ -2145,6 +2150,14 @@ static void BeginCommandList()
     commandList->begin();
     commandList->resetQueryPool(g_queryPools[g_frame].get(), 0, NUM_QUERIES);
     commandList->writeTimestamp(g_queryPools[g_frame].get(), 0);
+    if (g_profileRequest.load(std::memory_order_relaxed) != 0 && !g_profileRecorded)
+    {
+        g_liveProfileDraws = g_profileRequest.exchange(0) == 2;
+        if (g_profilePool == nullptr)
+            g_profilePool = g_device->createQueryPool(kProfileQueries);
+        g_liveProfileFrame = g_renderFrameIndex;
+        LOGF_IMPL(Utility, "Video", "gpu profile of frame {} requested{}", g_renderFrameIndex, g_liveProfileDraws ? " (draws)" : "");
+    }
     if (g_profilePool != nullptr && g_renderFrameIndex == ProfileFrame())
     {
         commandList->resetQueryPool(g_profilePool.get(), 0, kProfileQueries);
@@ -4430,7 +4443,7 @@ static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthSt
 static void ProfileDraw(const char* vs, const char* ps, uint32_t count)
 {
     static const bool s_draws = Debug::Get("GPU_PROFILE_DRAWS") != nullptr;
-    if (!s_draws || g_profilePool == nullptr || g_renderFrameIndex != ProfileFrame() || g_profileLabels.size() >= kProfileQueries - 1)
+    if (!(s_draws || g_liveProfileDraws) || g_profilePool == nullptr || g_renderFrameIndex != ProfileFrame() || g_profileLabels.size() >= kProfileQueries - 1)
         return;
     g_profileDraws.push_back({ uint32_t(g_profileLabels.size()), vs, ps, count });
     g_commandLists[g_frame]->writeTimestamp(g_profilePool.get(), uint32_t(g_profileLabels.size()));

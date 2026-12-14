@@ -125,6 +125,7 @@ too.
 |---|---|
 | `screenshot` (touch) | write the next frame to `screenshot.ppm` (`screenshot.f32` for R32F, `screenshot-rgba.f32` for half-float RGBA targets: header width, height, then float32 RGBA); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur); 8-bit RGBA resolves (G-buffers) also write their alpha to `screenshot-alpha.pgm` |
 | `trace` (touch) | trace the next frame into the log |
+| `gpu_profile` (touch, or `draws`) | profile the next frame's GPU time as `GPU_PROFILE_FRAME` does (`draws`: also per draw, as `GPU_PROFILE_DRAWS`), in a game that is already running; looked at every 30 frames |
 | `framedump.request` (lines) | read back several things from one frame (see Frame dumps); `framedump.busy` exists until `framedump/` is written |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |

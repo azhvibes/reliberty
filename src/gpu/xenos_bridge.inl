@@ -7406,6 +7406,17 @@ void Video::XenosSwap()
                 LOGF_IMPL(Utility, "Xenos", "edge anti-aliasing {}", enabled ? "on" : "off");
             XenosBridge::g_edgeAntiAliasing = enabled;
 
+            std::error_code ec;
+            if (std::filesystem::exists(Debug::Live("gpu_profile"), ec))
+            {
+                std::ifstream in(Debug::Live("gpu_profile"));
+                std::string text;
+                in >> text;
+                in.close();
+                std::filesystem::remove(Debug::Live("gpu_profile").c_str(), ec);
+                g_profileRequest = text == "draws" ? 2 : 1;
+            }
+
             bool foliagePrepass = true;
             if (FILE* f = OpenHostFile(Debug::Live("foliage_prepass"), "r"))
             {
