@@ -79,6 +79,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_DUMP_FETCHES=<shader>` | log original and patched vertex fetches of matching shaders |
 | `XENOS_A2M_THRESHOLD` | alpha-to-mask as a hard alpha test at 0.5 for every draw (old behaviour); by default a fading draw (pixel shader `globalScalars.x`, c39.x, below 1) gets an ordered 4x4 dither on the host pixel grid, rotated with temporal AA's phase. Opaque cut-outs stay a hard test at 0.5 (issues #34, #56) |
 | `XENOS_NO_CLIP_PLANES` | ignore the user clip planes (`PA_CL_CLIP_CNTL` UCP_ENA): old behaviour, mirrors show the wall behind them (issue #28) |
+| `XENOS_POSTFX_SCALED` | keep the post-processing reduction chain (the 2x2 downsample resolves and the passes that reduce them: bloom / depth-of-field downsample and blurs, luminance) at the internal scale instead of resolving it to guest resolution (old behaviour at 2-4x: striped halos and crosses around bright areas, issue #14) |
 | `XENOS_REFLECTION_SCALED` | keep planar reflections (surfaces drawn with a user clip plane) at the internal scale instead of resolving them to guest resolution (old behaviour at 2-4x: streaks in mirrors, issue #28) |
 | `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
 | `XENOS_NO_TEXTURE_MIPS`, `XENOS_NO_RESOLVE_MIPS`, `XENOS_NO_EDRAM_ALIASING`, `XENOS_NO_DEPTH_AS_COLOR`, `XENOS_NO_INDEX_CACHE`, `XENOS_NO_BUFFER_CACHE` | turn one optimisation or emulation path off |
