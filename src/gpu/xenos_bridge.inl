@@ -1711,6 +1711,10 @@ namespace XenosBridge
         float halfPixelX, halfPixelY; // the composite draw's D3D9 half-pixel offset (NDC, see DrawArgs)
         float jitterX, jitterY;       // this frame's jitter, guest pixels (screen x right, y down)
         bool reset;                   // no history this frame (first frame, scene cut, toggle)
+        // Guest pixels from the top-left corner that the composite covers (its viewport within the
+        // scissor). The EDRAM surface is square (1280x1280 at the screen's pitch): accumulating all
+        // of it shaded and copied 3840x3840 at 4K, 44 % of it rows below the screen.
+        uint32_t width, height;
     };
 
     // Layout of the pass's constants (SharedConstants root descriptor; see xenos_taa_ps).
@@ -1781,9 +1785,19 @@ namespace XenosBridge
             pipelines.copy = ::g_device->createGraphicsPipeline(desc);
         }
 
-        const uint32_t width = ScaledSize(args.target->width, args.target->scale);
-        const uint32_t height = ScaledSize(args.target->height, args.target->scale);
+        const uint32_t width = ScaledSize(args.width, args.target->scale);
+        const uint32_t height = ScaledSize(args.height, args.target->scale);
         bool reset = args.reset;
+        // Outside the old area the history holds stale pixels: start over when the area changes.
+        static uint32_t s_lastWidth = 0, s_lastHeight = 0;
+        if (width != s_lastWidth || height != s_lastHeight)
+        {
+            LOGF_IMPL(Utility, "Xenos", "temporal AA: area {}x{} (surface {}x{})", width, height,
+                ScaledSize(args.target->width, args.target->scale), ScaledSize(args.target->height, args.target->scale));
+            s_lastWidth = width;
+            s_lastHeight = height;
+            reset = true;
+        }
         if (g_taaHistory[0] == nullptr || g_taaHistory[0]->width != args.target->width ||
             g_taaHistory[0]->height != args.target->height || g_taaHistory[0]->scale != args.target->scale ||
             g_taaHistory[0]->format != format)
@@ -1802,7 +1816,9 @@ namespace XenosBridge
             auto allocate = [&]()
             {
                 auto* texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width, height, 1,
+                // Full surface size: the accumulation framebuffer pairs the history with the target.
+                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(
+                    ScaledSize(args.target->width, args.target->scale), ScaledSize(args.target->height, args.target->scale), 1,
                     format, RenderTextureFlag::RENDER_TARGET));
                 texture->texture = texture->textureHolder.get();
                 texture->width = args.target->width;
@@ -1866,6 +1882,7 @@ namespace XenosBridge
         uint32_t pushConstant = args.target->descriptorIndex;
         commandList->setGraphicsPushConstants(0, &pushConstant, 0, sizeof(pushConstant));
         commandList->drawInstanced(6, 1, 0, 0);
+        ProfileDraw("taa", "snapshot", 6);
 
         memcpy(constants.prevViewProj, args.prev.rows, sizeof(constants.prevViewProj));
         constants.curXScale = args.cur.xScale; constants.curXOffset = args.cur.xOffset;
@@ -1923,6 +1940,7 @@ namespace XenosBridge
         commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f));
         commandList->setScissors(RenderRect(0, 0, width, height));
         commandList->drawInstanced(6, 1, 0, 0);
+        ProfileDraw("taa", "accumulate", 6);
         g_taaHistoryIndex = historyIndex ^ 1;
         g_taaCurrentIndex = currentIndex;
         g_taaPreviousValid = std::min(g_taaPreviousValid + 1, TAA_CURRENT_RING - 1);
@@ -3191,6 +3209,8 @@ namespace XenosBridge
         bool guestHalfPixel; // geometry offset by half a guest pixel, not half a host pixel (sun shadow map geometry)
         bool interpolantShift; // the pixel shader samples a resolve: shift its interpolants (g_InterpolantShift)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
+        const char* profileVs; const char* profilePs; // shader names for RELIBERTY_GPU_PROFILE_DRAWS
+        bool foliagePrepass; // alpha-tested foliage: depth first, then colour with early depth (g_foliagePrepass)
         uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
         bool shadowFilter; float shadowBias; // sun shadow compares (g_ShadowFilter, g_ShadowBias)
         float rasterScale; // 0: the scene's resolution scale. The sun shadow pass uses the map's own scale.
@@ -3387,6 +3407,7 @@ namespace XenosBridge
         // Nothing to render into (no color writes, depth and stencil off): skip.
         if (args.colorWriteEnable == 0 && args.extraTargets[0] == nullptr && !args.zEnable && !args.stencilEnable)
             return;
+        MaybeSplitSubmit();
         const bool dumpLight = FrameDumpIsLight(args.colorWriteEnable);
         if (dumpLight)
         {
@@ -3627,10 +3648,43 @@ namespace XenosBridge
                 g_pipelineState.stencilEnable, int(g_pipelineState.primitiveTopology), args.vertexCount);
         }
 
-        if (indexCount != 0)
-            g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
-        else
-            g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+        const auto issue = [&]()
+        {
+            if (indexCount != 0)
+                g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
+            else
+                g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+        };
+        if (args.foliagePrepass)
+        {
+            // Depth (and stencil) only: no colour target written, everything else as the game set it.
+            auto& ps = g_pipelineState;
+            bool& dirty = g_dirtyStates.pipelineState;
+            SetDirtyValue(dirty, ps.colorWriteEnable, 0u);
+            for (uint32_t i = 0; i < 3; i++)
+                SetDirtyValue(dirty, ps.extraColorWriteEnable[i], uint8_t(0));
+            FlushRenderStateForRenderThread();
+            issue();
+            ProfileDraw(args.profileVs, "foliage depth", indexCount != 0 ? indexCount : args.vertexCount);
+
+            // Colour: no depth or stencil writes (early depth test), the comparison widened to
+            // equal, biased a few units towards the camera (reversed depth: GREATER is nearer).
+            const bool greater = args.zFunc == RenderComparisonFunction::GREATER || args.zFunc == RenderComparisonFunction::GREATER_EQUAL;
+            SetDirtyValue(dirty, ps.colorWriteEnable, args.colorWriteEnable);
+            for (uint32_t i = 0; i < 3; i++)
+                SetDirtyValue(dirty, ps.extraColorWriteEnable[i], args.extraTargets[i] != nullptr ? args.extraWriteMasks[i] : uint8_t(0));
+            SetDirtyValue(dirty, ps.zWriteEnable, false);
+            SetDirtyValue(dirty, ps.zFunc, greater ? RenderComparisonFunction::GREATER_EQUAL : RenderComparisonFunction::LESS_EQUAL);
+            SetDirtyValue(dirty, ps.stencilEnable, false);
+            constexpr int32_t kColourBias = 4;
+            if (g_capabilities.dynamicDepthBias)
+                SetDirtyValue(g_dirtyStates.depthBias, g_depthBias, greater ? kColourBias : -kColourBias);
+            else
+                SetDirtyValue(dirty, ps.depthBias, greater ? kColourBias : -kColourBias);
+            FlushRenderStateForRenderThread();
+        }
+        issue();
+        ProfileDraw(args.profileVs, args.profilePs, indexCount != 0 ? indexCount : args.vertexCount);
         for (uint32_t slot = 0; slot < std::size(g_sharedConstants.fetchScale); slot++)
             if ((args.hostTexelOffsetSlots >> slot) & 1)
                 SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[slot], g_textures[slot] != nullptr ? g_textures[slot]->scale : 1.0f);
@@ -4752,6 +4806,17 @@ namespace XenosBridge
     // Edge anti-aliasing on (Config::EdgeAntiAliasing; dev builds: the live file edge_aa, 0 or 1,
     // overrides it for A/B shots). Updated at each swap.
     static bool g_edgeAntiAliasing = true;
+    // Foliage (gta_trees) is alpha tested and writes depth, so the GPU can only test depth after
+    // the pixel shader ran: every leaf card in a canopy runs the full shader (five filtered taps
+    // into three targets) whether a nearer leaf covers it or not. At 4K the trees were the most
+    // expensive draws in the frame (2.5-3.4 ms at the park bookmarks). Such a draw is drawn twice:
+    // depth and stencil only (the colour-only taps drop out of that pipeline), then colour with
+    // depth and stencil writes off, so hidden pixels are rejected before the shader. The colour
+    // draw keeps the alpha test (fragments the first draw discarded stay discarded), tests with
+    // the comparison widened to equal and a small bias towards the camera (the second draw's
+    // depth need not match the first's to the last bit). Dev builds: live file foliage_prepass
+    // (0 = off).
+    static bool g_foliagePrepass = true;
     // Sun shadow filtering (Config::ShadowFiltering; dev builds: the live file shadow_filter, 0 or 1,
     // and shadow_bias, the PCF depth bias, override it). Updated at each swap.
     static bool g_shadowFiltering = true;
@@ -6119,6 +6184,8 @@ namespace XenosBridge
         // Draw arguments (copied: the command runs later on the render thread).
         DrawArgs args{};
         args.barrierBefore = barrierBefore;
+        args.profileVs = vs && vs->shaderCacheEntry ? vs->shaderCacheEntry->filename : "?";
+        args.profilePs = nullPixelShader ? "null" : ps && ps->shaderCacheEntry ? ps->shaderCacheEntry->filename : "?";
         args.shadowFilter = g_shadowFiltering;
         args.shadowBias = g_shadowBias;
         args.rasterScale = shadowRasterScale;
@@ -6863,6 +6930,20 @@ namespace XenosBridge
                         uintptr_t(depth) > 1 ? int(depth->format) : -1, uintptr_t(depth) > 1 ? depth->scale : 0.0f);
             }
         }
+        // Foliage: depth first, then colour with early depth (g_foliagePrepass).
+        {
+            const bool foliage = ps != nullptr && ps->shaderCacheEntry != nullptr &&
+                strncmp(ps->shaderCacheEntry->filename, "shaders/gta_trees/", 18) == 0;
+            const auto stencilAlways = [&]()
+            {
+                return !args.stencilEnable || (args.stencilFunc == RenderComparisonFunction::ALWAYS &&
+                    (!args.stencilTwoSided || args.stencilFuncCCW == RenderComparisonFunction::ALWAYS));
+            };
+            const bool depthOrdered = args.zFunc == RenderComparisonFunction::GREATER || args.zFunc == RenderComparisonFunction::GREATER_EQUAL ||
+                args.zFunc == RenderComparisonFunction::LESS || args.zFunc == RenderComparisonFunction::LESS_EQUAL;
+            args.foliagePrepass = g_foliagePrepass && foliage && !nullPixelShader && args.alphaTest && args.zEnable && args.zWriteEnable &&
+                depthOrdered && !args.alphaBlendEnable && args.colorWriteEnable != 0 && stencilAlways() && args.depthBias == 0;
+        }
         auto& cmd = queue.enqueue();
         cmd.type = RenderCommandType::XenosDraw;
         cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
@@ -6899,6 +6980,13 @@ namespace XenosBridge
                     TaaArgs taaArgs{ target, depth, curIt->second,
                         prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second,
                         args.halfPixelX, args.halfPixelY, jittered ? g_taaFrameJitter[0] : 0.0f, jittered ? g_taaFrameJitter[1] : 0.0f, reset };
+                    const auto extent = [](float viewportEnd, int32_t scissorEnd, uint32_t size)
+                    {
+                        const uint32_t end = viewportEnd > 0.0f ? uint32_t(std::ceil(viewportEnd)) : size;
+                        return std::clamp(std::min(end, scissorEnd > 0 ? uint32_t(scissorEnd) : size), 1u, size);
+                    };
+                    taaArgs.width = extent(args.viewport.x + args.viewport.width, args.scissor.right, target->width);
+                    taaArgs.height = extent(args.viewport.y + args.viewport.height, args.scissor.bottom, target->height);
                     auto& taaCmd = queue.enqueue();
                     taaCmd.type = RenderCommandType::XenosTaa;
                     taaCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&taaArgs, sizeof(taaArgs));
@@ -7379,6 +7467,51 @@ void Video::XenosSwap()
             if (enabled != XenosBridge::g_edgeAntiAliasing)
                 LOGF_IMPL(Utility, "Xenos", "edge anti-aliasing {}", enabled ? "on" : "off");
             XenosBridge::g_edgeAntiAliasing = enabled;
+
+            std::error_code ec;
+            if (std::filesystem::exists(Debug::Live("gpu_profile"), ec))
+            {
+                std::ifstream in(Debug::Live("gpu_profile"));
+                std::string text;
+                in >> text;
+                in.close();
+                std::filesystem::remove(Debug::Live("gpu_profile").c_str(), ec);
+                g_profileRequest = text == "draws" ? 2 : 1;
+            }
+
+            DisplaySync::SetTimeline(std::filesystem::exists(Debug::Live("frame_timeline"), ec));
+
+            int presentMode = -1;
+            {
+                std::ifstream in(Debug::Live("present_mode"));
+                std::string text;
+                in >> text;
+                presentMode = text == "fifo" ? VK_PRESENT_MODE_FIFO_KHR : text == "mailbox" ? VK_PRESENT_MODE_MAILBOX_KHR :
+                    text == "immediate" ? VK_PRESENT_MODE_IMMEDIATE_KHR : -1;
+            }
+            g_presentModeRequest = presentMode;
+
+            uint32_t splitDraws = 200;
+            if (FILE* f = OpenHostFile(Debug::Live("submit_split"), "r"))
+            {
+                if (fscanf(f, "%u", &splitDraws) != 1)
+                    splitDraws = 200;
+                fclose(f);
+            }
+            if (g_submitSplitDraws.exchange(splitDraws) != splitDraws)
+                LOGF_IMPL(Utility, "Xenos", "frame submitted in parts of {} draws{}", splitDraws, splitDraws == 0 ? " (off: one job)" : "");
+
+            bool foliagePrepass = true;
+            if (FILE* f = OpenHostFile(Debug::Live("foliage_prepass"), "r"))
+            {
+                int v = 0;
+                if (fscanf(f, "%d", &v) == 1)
+                    foliagePrepass = v != 0;
+                fclose(f);
+            }
+            if (foliagePrepass != XenosBridge::g_foliagePrepass)
+                LOGF_IMPL(Utility, "Xenos", "foliage depth prepass {}", foliagePrepass ? "on" : "off");
+            XenosBridge::g_foliagePrepass = foliagePrepass;
 
             bool temporal = Config::TemporalAA;
             if (FILE* f = OpenHostFile(Debug::Live("taa"), "r"))

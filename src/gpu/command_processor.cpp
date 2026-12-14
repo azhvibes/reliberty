@@ -739,7 +739,11 @@ namespace
                 else
                 {
                     // The real CP blocks here; give up after a while instead of hanging forever.
-                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    const auto waitStart = std::chrono::steady_clock::now();
+                    const auto deadline = waitStart + std::chrono::seconds(2);
+                    const bool timeline = DisplaySync::TimelineEnabled() && !poll();
+                    if (timeline)
+                        DisplaySync::Timeline("cpwait", pollAddress);
                     while (!poll())
                     {
                         if (std::chrono::steady_clock::now() > deadline)
@@ -753,6 +757,8 @@ namespace
                         }
                         std::this_thread::yield();
                     }
+                    if (timeline)
+                        DisplaySync::Timeline("cpwaitdone", std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - waitStart).count());
                 }
                 break;
             }
@@ -915,6 +921,19 @@ namespace
             }
             else
             {
+                // Timeline: runs of an empty ring (the CP waiting for the game) over 0.3 ms.
+                if (DisplaySync::TimelineEnabled())
+                {
+                    static auto s_idleStart = std::chrono::steady_clock::time_point{}, s_idleLast = s_idleStart;
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now - s_idleLast > std::chrono::milliseconds(1))
+                    {
+                        if (s_idleLast - s_idleStart > std::chrono::microseconds(300))
+                            DisplaySync::Timeline("cpidle_us", std::chrono::duration_cast<std::chrono::microseconds>(s_idleLast - s_idleStart).count());
+                        s_idleStart = now;
+                    }
+                    s_idleLast = now;
+                }
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
             }
 
@@ -960,6 +979,7 @@ namespace
             next = DisplaySync::NextVblank(next);
             DisplaySync::WaitUntil(next);
             DispatchInterrupt(0, 2);
+            DisplaySync::Timeline("vblank");
         }
     }
 

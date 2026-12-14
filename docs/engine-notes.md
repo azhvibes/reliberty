@@ -2357,6 +2357,59 @@ edges. At 3x the seams are gone (Pause > Map: the columns now equal their neighb
 minimap: a vertical and a dashed horizontal seam gone). `RELIBERTY_XENOS_INTERPOLANT_SHIFT_ALL=1`
 restores the old behaviour.
 
+## GPU cost at tree-heavy spots (2026-12-14)
+
+Rare drops below 60 at 4K, only in parks and other places full of trees, worst on a sunny morning
+(park fountain, bookmark `2026-12-05 03:44`, 09:00 extrasunny). Headless at 3x on an RX 9060 XT
+the GPU took 13.7 ms there (15.2 ms in gamescope on the TV), with frames shown for 1 and 3
+refreshes instead of 2 whenever it ran past the refresh. `RELIBERTY_GPU_PROFILE_DRAWS` (with
+`RELIBERTY_GPU_PROFILE_FRAME`) times every draw:
+
+- The foliage (`gta_trees/0` + `/5`) cost 2.5-3.9 ms for ~210-280 draws of only ~230K indices:
+  pixel bound (0.7 ms at 1x). The pixel shader takes five taps of the leaf texture (the centre
+  and +-1/64 in u and v), outputs the brightest of them to three targets, and takes its alpha
+  (and so the alpha test) from the centre tap alone. Alpha tested with depth writes on, the depth
+  test can only run after the shader, so every card of a canopy ran it. Anisotropic filtering is
+  not the cost (4x and 16x take the same time).
+- Temporal AA took 1.9 ms (accumulation) + 0.3 ms (snapshot copy). EDRAM surfaces are square
+  (1280x1280 at the screen's pitch), and both passes covered all of it: 3840x3840 at 4K, 44 % of
+  it below the screen. They now cover the composite's viewport within its scissor: 1.0 + 0.24 ms.
+- Daylight adds little: the same view at 22:00 is 0.5 ms cheaper.
+
+The foliage is now drawn twice per draw: depth and stencil only (RADV drops the four colour-only
+taps from that pipeline), then colour with depth and stencil writes off, the comparison widened
+to equal and biased 4 units towards the camera, alpha test kept. Without depth or stencil writes
+the hardware tests depth before the shader, so leaves hidden behind nearer leaves of the same
+draw are rejected early; fragments the first draw discarded are discarded again, and the bias
+only keeps the second draw's depth from landing behind the first's. The foliage went from 3.9 to
+0.85 + 0.82 ms, the frame from 13.7 to 12.2 ms. Live file `foliage_prepass` (0) draws it once, as
+the game does.
+
+### Evening 40 fps lock: the swap chain acquire
+
+With the street lamps on in the evening (63-66 lamp lights, +3.2 ms at 4K) the same spot locked at
+exactly 40 fps on the TV: frames shown for 2 and 4 refreshes in turn, the GPU at 17 ms but ~2400
+MHz instead of ~3300 and a third of the time idle. The `frame_timeline` live file showed why it
+could not recover. After its swap the game waited ~20 ms for space in the ring buffer
+(`sub_829D7068`, polling the read pointer write-back), because the command processor was not
+reading it: `Video::Present()` acquired the next frame's swap chain image at its end, and under
+gamescope that acquire only returns once the frame just finished has been presented. The
+command processor, and with it the game, waited for the previous frame's release before it
+started the next one, so the GPU sat idle while that frame was built. One missed refresh made
+the GPU downclock, the slower frames missed every other refresh, and it stayed at 40.
+
+The image is now acquired by the render thread when the frame is submitted: the scene goes to the
+GPU first, then the acquire, then a small command list with the blit into the image (and ImGui
+over it) that waits on the acquire semaphore. The next frame's commands are read while the GPU
+renders this one.
+
+That was not all of it: with the limiter off (or at 120) the same spot ran at 60 but choppy, frames
+shown for 1, 2 and 3 refreshes. gamescope's `vblank_debug` (`gamescopectl vblank_debug 1`) showed
+its composite (HDR output) taking 7.7-9.5 ms instead of its usual 2.4 and missing about every
+other vblank. The kernel runs GPU jobs whole, and the game's frame was one ~14 ms job, so the
+compositor's work waited behind it. The frame is now sent in parts of 200 draws (live file
+`submit_split`), so the compositor gets the GPU between parts.
+
 ## Striped halos at 4K: the post-processing chain at guest resolution (2026-12-14, issue #14)
 
 At 3x, bright areas got halos made of stripes: the curb bled through a lamp post as bands, the

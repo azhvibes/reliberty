@@ -43,4 +43,11 @@ namespace DisplaySync
     // Sleeps until `ns` (steady_clock); on Windows with a high resolution timer (~0.1 ms instead
     // of the 1 ms tick).
     void WaitUntil(int64_t ns);
+
+    // Dev builds, live file frame_timeline: one "[Timeline] <ms> <event> <value>" line per pacing
+    // event (vblank, the game's VdSwap, the CP's present, render submit, GPU done, release, the
+    // game's GPU waits), to see where a frame's time goes. Off: one relaxed load per event.
+    void SetTimeline(bool enabled);
+    bool TimelineEnabled();
+    void Timeline(const char* event, int64_t value = 0);
 }
