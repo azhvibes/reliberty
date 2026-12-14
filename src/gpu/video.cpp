@@ -2058,11 +2058,40 @@ static bool AcquireBackBuffer()
     return g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
 }
 
+// Present mode override (live file present_mode: fifo, mailbox or immediate; missing = the VSync
+// setting). FIFO lets the Wayland WSI hold the acquire until the compositor has shown the previous
+// frame, on top of DisplaySync's own pacing.
+static std::atomic<int> g_presentModeRequest{ -1 };
+
+static void ApplyPresentMode()
+{
+    const int request = g_presentModeRequest.load(std::memory_order_relaxed);
+    if (request < 0 || g_backend == Backend::D3D12)
+        return;
+    auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+    uint32_t count = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(swapChain->commandQueue->device->physicalDevice, swapChain->surface, &count, nullptr);
+    std::vector<VkPresentModeKHR> modes(count);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(swapChain->commandQueue->device->physicalDevice, swapChain->surface, &count, modes.data());
+    const VkPresentModeKHR mode = VkPresentModeKHR(request);
+    if (std::find(modes.begin(), modes.end(), mode) == modes.end())
+    {
+        static int s_logged = -1;
+        if (std::exchange(s_logged, request) != request)
+            LOGF_IMPL(Utility, "Video", "present mode {} not supported by the surface", request);
+        return;
+    }
+    if (swapChain->requiredPresentMode != mode && swapChain->createdPresentMode != mode)
+        LOGF_IMPL(Utility, "Video", "present mode {} (0 immediate, 1 mailbox, 2 fifo)", request);
+    swapChain->requiredPresentMode = mode;
+}
+
 // acquire = false: the frame's image is acquired later, when the frame is submitted
 // (ProcExecuteCommandList).
 static void CheckSwapChain(bool acquire = true)
 {
     g_swapChain->setVsyncEnabled(Config::VSync);
+    ApplyPresentMode();
     g_swapChainValid &= !g_swapChain->needsResize();
     g_swapChainValid &= !g_presentFailed.exchange(false);
 

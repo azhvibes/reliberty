@@ -7419,6 +7419,16 @@ void Video::XenosSwap()
 
             DisplaySync::SetTimeline(std::filesystem::exists(Debug::Live("frame_timeline"), ec));
 
+            int presentMode = -1;
+            {
+                std::ifstream in(Debug::Live("present_mode"));
+                std::string text;
+                in >> text;
+                presentMode = text == "fifo" ? VK_PRESENT_MODE_FIFO_KHR : text == "mailbox" ? VK_PRESENT_MODE_MAILBOX_KHR :
+                    text == "immediate" ? VK_PRESENT_MODE_IMMEDIATE_KHR : -1;
+            }
+            g_presentModeRequest = presentMode;
+
             bool foliagePrepass = true;
             if (FILE* f = OpenHostFile(Debug::Live("foliage_prepass"), "r"))
             {
