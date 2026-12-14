@@ -2384,3 +2384,21 @@ draw are rejected early; fragments the first draw discarded are discarded again,
 only keeps the second draw's depth from landing behind the first's. The foliage went from 3.9 to
 0.85 + 0.82 ms, the frame from 13.7 to 12.2 ms. Live file `foliage_prepass` (0) draws it once, as
 the game does.
+
+### Evening 40 fps lock: the swap chain acquire
+
+With the street lamps on in the evening (63-66 lamp lights, +3.2 ms at 4K) the same spot locked at
+exactly 40 fps on the TV: frames shown for 2 and 4 refreshes in turn, the GPU at 17 ms but ~2400
+MHz instead of ~3300 and a third of the time idle. The `frame_timeline` live file showed why it
+could not recover. After its swap the game waited ~20 ms for space in the ring buffer
+(`sub_829D7068`, polling the read pointer write-back), because the command processor was not
+reading it: `Video::Present()` acquired the next frame's swap chain image at its end, and under
+gamescope that acquire only returns once the frame just finished has been presented. The
+command processor, and with it the game, waited for the previous frame's release before it
+started the next one, so the GPU sat idle while that frame was built. One missed refresh made
+the GPU downclock, the slower frames missed every other refresh, and it stayed at 40.
+
+The image is now acquired by the render thread when the frame is submitted: the scene goes to the
+GPU first, then the acquire, then a small command list with the blit into the image (and ImGui
+over it) that waits on the acquire semaphore. The next frame's commands are read while the GPU
+renders this one.

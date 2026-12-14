@@ -477,6 +477,7 @@ static uint32_t g_nextFrame = 1;
 
 static std::unique_ptr<RenderCommandQueue> g_queue;
 static std::unique_ptr<RenderCommandList> g_commandLists[NUM_FRAMES];
+static std::unique_ptr<RenderCommandList> g_presentCommandLists[NUM_FRAMES]; // the frame's swap chain blit
 static std::unique_ptr<RenderCommandFence> g_commandFences[NUM_FRAMES];
 static std::unique_ptr<RenderQueryPool> g_queryPools[NUM_FRAMES];
 static bool g_commandListStates[NUM_FRAMES];
@@ -2057,7 +2058,9 @@ static bool AcquireBackBuffer()
     return g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
 }
 
-static void CheckSwapChain()
+// acquire = false: the frame's image is acquired later, when the frame is submitted
+// (ProcExecuteCommandList).
+static void CheckSwapChain(bool acquire = true)
 {
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid &= !g_swapChain->needsResize();
@@ -2073,7 +2076,7 @@ static void CheckSwapChain()
         g_needsResize = g_swapChainValid;
     }
 
-    if (g_swapChainValid)
+    if (g_swapChainValid && acquire)
     {
         g_swapChainAcquireProfiler.Begin();
         g_swapChainValid = AcquireBackBuffer();
@@ -2237,6 +2240,9 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_queue = g_device->createCommandQueue(RenderCommandListType::DIRECT);
 
     for (auto& commandList : g_commandLists)
+        commandList = g_queue->createCommandList();
+
+    for (auto& commandList : g_presentCommandLists)
         commandList = g_queue->createCommandList();
 
     for (auto& commandFence : g_commandFences)
@@ -2500,7 +2506,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_backBuffer->textureHolder = g_device->createTexture(RenderTextureDesc::Texture2D(1, 1, 1, BACKBUFFER_FORMAT, RenderTextureFlag::RENDER_TARGET));
 
     Video::ComputeViewportDimensions();
-    CheckSwapChain();
+    CheckSwapChain(false);
     BeginCommandList();
 
     RenderTextureBarrier blankTextureBarriers[TEXTURE_DESCRIPTOR_NULL_COUNT];
@@ -3567,7 +3573,7 @@ void Video::Present()
     g_triangleFanIndexData.reset();
     g_quadIndexData.reset();
 
-    CheckSwapChain();
+    CheckSwapChain(false);
 
     cmd.type = RenderCommandType::BeginCommandList;
     g_renderQueue.enqueue(cmd);
@@ -3649,6 +3655,59 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
 static void ProcExecuteCommandList(const RenderCommand& cmd)
 {    
     struct ResetImGui { ~ResetImGui() { g_imGuiOverSwapChain = false; } } resetImGui;
+
+    auto &sceneList = g_commandLists[g_frame];
+    sceneList->writeTimestamp(g_queryPools[g_frame].get(), 1);
+    if (g_profilePool != nullptr && g_renderFrameIndex == ProfileFrame())
+    {
+        // Every query must be written for the pool's results to become available.
+        for (uint32_t i = uint32_t(g_profileLabels.size()); i < kProfileQueries; i++)
+            sceneList->writeTimestamp(g_profilePool.get(), i);
+        g_profileLabels.push_back("frame end");
+        g_profileSlot = int32_t(g_frame);
+        g_profileRecorded = true;
+    }
+    sceneList->end();
+#ifdef RELIBERTY_DEBUG_TOOLS
+    MaybeTriggerRenderDocCapture();
+#endif
+    ++g_renderFrameIndex;
+
+    if (!g_swapChainValid)
+    {
+        g_queue->executeCommandLists(sceneList.get(), g_commandFences[g_frame].get());
+        g_commandListStates[g_frame] = true;
+        g_executedCommandList = true;
+        g_executedCommandList.notify_one();
+        return;
+    }
+
+    // The scene goes to the GPU before the swap chain image is acquired: the acquire waits until
+    // the display hands an image back (under gamescope, until the previous frame has been
+    // presented). Acquiring it for the next frame at the end of Present() chained the command
+    // processor, and with it the game, to the previous frame's release, so the GPU idled while
+    // the next frame was built; a missed refresh then downclocked the GPU and stuck at 40 fps.
+    // Only the blit into the image (and ImGui over it) waits for the acquire now.
+    g_queue->executeCommandLists(sceneList.get());
+    DisplaySync::Timeline("submit", g_renderFrameIndex);
+
+    g_swapChainAcquireProfiler.Begin();
+    g_swapChainValid = AcquireBackBuffer();
+    g_swapChainAcquireProfiler.End();
+    DisplaySync::Timeline("acquired", g_renderFrameIndex);
+
+    // The blit list stands in for the frame's list while it is recorded (SetRootDescriptor,
+    // RecordImGui and the barrier helpers record into g_commandLists[g_frame]).
+    std::swap(g_commandLists[g_frame], g_presentCommandLists[g_frame]);
+    auto &commandList = g_commandLists[g_frame];
+    commandList->begin();
+    commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 1);
+    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
+    commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
+    commandList->setGraphicsDescriptorSet(g_conditionalSurveyDescriptorSet.get(), 4);
+
     if (g_swapChainValid)
     {
         auto swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
@@ -3710,7 +3769,6 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
                 RenderTextureBarrier(swapChainTexture, RenderTextureLayout::COLOR_WRITE)
             };
 
-            auto &commandList = g_commandLists[g_frame];
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
@@ -3731,22 +3789,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
         }
     }
 
-    auto &commandList = g_commandLists[g_frame];
-    commandList->writeTimestamp(g_queryPools[g_frame].get(), 1);
-    if (g_profilePool != nullptr && g_renderFrameIndex == ProfileFrame())
-    {
-        // Every query must be written for the pool's results to become available.
-        for (uint32_t i = uint32_t(g_profileLabels.size()); i < kProfileQueries; i++)
-            commandList->writeTimestamp(g_profilePool.get(), i);
-        g_profileLabels.push_back("frame end");
-        g_profileSlot = int32_t(g_frame);
-        g_profileRecorded = true;
-    }
     commandList->end();
-#ifdef RELIBERTY_DEBUG_TOOLS
-    MaybeTriggerRenderDocCapture();
-#endif
-    ++g_renderFrameIndex;
 
     if (g_swapChainValid)
     {
@@ -3762,12 +3805,12 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 
         if (UsePresentThread())
             SignalPresentFence(g_presentFences[g_presentSlot].get());
-        DisplaySync::Timeline("submit", g_renderFrameIndex);
     }
     else
     {
         g_queue->executeCommandLists(commandList.get(), g_commandFences[g_frame].get());
     }
+    std::swap(g_commandLists[g_frame], g_presentCommandLists[g_frame]);
 
     g_commandListStates[g_frame] = true;
 
