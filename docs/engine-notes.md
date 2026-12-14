@@ -2356,3 +2356,43 @@ constant that points at a resolve; other draws keep interpolants that match thei
 edges. At 3x the seams are gone (Pause > Map: the columns now equal their neighbours exactly;
 minimap: a vertical and a dashed horizontal seam gone). `RELIBERTY_XENOS_INTERPOLANT_SHIFT_ALL=1`
 restores the old behaviour.
+
+## Striped halos at 4K: the post-processing chain at guest resolution (2026-12-14, issue #14)
+
+At 3x, bright areas got halos made of stripes: the curb bled through a lamp post as bands, the
+background around Niko was striped, and lamps and car lights got stacked copies of their edges.
+Repro: bookmark `2026-12-05 03:44` (park fountain), 09:00 extrasunny, `cheat camera 1.1064 -0.0245`.
+
+The bloom / depth-of-field layer (frame trace at 3x):
+
+1. 2x2 averaging downsample resolve of the HDR frame -> `1C80B000` (640x360)
+2. `rage_postfx/7`: 2x2 max downsample (taps at +-0.5 texel) -> 320x180, resolved to `1C9EB000`
+3. `rage_postfx/8`, `/9`: separable blur, 7 taps -3..3 texels in x, then y, each adding
+   `0.172 * w * max(tap - centre, 0)` (w 0.9, 0.8, 0.7): only brighter neighbours spread -> `1CA63000`
+4. the composite (`rage_postfx/12`) blends `1CA63000` as bloom and depth of field
+
+The luminance chain (`/3`, `/4`, `/5`, `/6`) reduces the same downsample.
+
+The blur taps are scaled to guest texels (`g_FetchScale`), so they land k host texels apart, but
+at scale k every image of the chain still had k times the console's detail. A bright edge came out
+as 7 copies k host pixels apart, in x and then in y. The dump after `postfx/8` showed the lamp
+post as several vertical copies.
+
+Fix: the chain is kept at guest resolution at integer scales 2-4, as the console has it:
+
+- Downsample resolves (the 4x MSAA view of a 1x surface) go to a guest-resolution texture, each
+  texel the average of its 2k x 2k host block.
+- A draw is a reduction pass when a fetch constant its pixel shader declares points at such a
+  texture (or at the result of another reduction) that is no smaller than the draw's viewport.
+  Its surface is resolved at guest resolution too. The composite magnifies the 320x180 bloom onto
+  the 1280x720 scene and so is not one. Neither is the mirror quad.
+- A reduction pass is still drawn at the internal scale from guest-resolution inputs. The host
+  pixel at each guest texel's sample position (`k * p + k / 2`) holds exactly the console's value:
+  `postfx/8` at 3x against the pass emulated in numpy at 320x180 differs by 0.03 % there, by
+  1.9-4 % at the other 8 phases and by 1.8 % for the 3x3 average, which is a visibly softer bloom.
+  So those resolves take that pixel (downsample shader, bit 27 clear, select 1-3).
+
+At 3x the bloom layer's high-frequency content now matches 1x (mean |x - 3x3 blur| / mean 0.040,
+1x 0.041; the box-averaged first attempt had 0.018). The chain's textures are guest-size and the
+1x path is unchanged (the scale must be an integer >= 2). At 1.5x the chain stays scaled.
+`RELIBERTY_XENOS_POSTFX_SCALED=1` restores the scaled chain for A/B.

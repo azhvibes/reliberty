@@ -168,6 +168,13 @@ namespace XenosBridge
     // Color surfaces whose last draw had a user clip plane: planar reflections (mirrors, issue #28),
     // resolved at guest resolution (see GetResolveTexture).
     static std::unordered_set<GuestSurface*> g_clipPlaneSurfaces;
+    // Color surfaces whose last draw was a reduction pass (an image no larger than the
+    // guest-resolution resolve it samples: the post-processing downsamples, blurs and luminance
+    // steps), resolved at guest resolution too (see GetResolveTexture, issue #14).
+    static std::unordered_set<GuestSurface*> g_reductionSurfaces;
+    // The guest-resolution textures of those resolves and of the downsamples: what a reduction
+    // pass samples. Other guest-resolution resolves (reflections) do not start a chain.
+    static std::unordered_set<GuestTexture*> g_reductionTextures;
 
     static uint64_t LastSurfaceWrite(GuestSurface* surface)
     {
@@ -917,7 +924,8 @@ namespace XenosBridge
         uint32_t sampleSelect;
         int32_t expBias; // RB_COPY_DEST_INFO exponent bias: the copy is scaled by 2^expBias
         bool clamp7e3;   // the source is a 7e3 render target: clamp to [0, 31.875] (blending may leave it signed)
-        bool reflection; // planar reflection: the texture is at guest resolution, each texel the average of its k x k block
+        bool guestResolution; // the texture is at guest resolution, each texel the average of its k x k block (2k x 2k from a downsample source)
+        bool guestSample;     // with guestResolution: each texel the host texel at its guest sample position instead (k * p + k / 2)
         float color[4];
         float z;
         uint32_t stencil;
@@ -939,8 +947,9 @@ namespace XenosBridge
         const uint32_t textureWidth = args.texture != nullptr ? ScaledSize(args.texture->width, args.texture->scale) : 0;
         const uint32_t textureHeight = args.texture != nullptr ? ScaledSize(args.texture->height, args.texture->scale) : 0;
 
-        // Planar reflections kept at guest resolution: box downsample by the integer ratio.
-        const uint32_t boxDown = args.reflection && args.texture != nullptr && args.downsampleSource == nullptr && args.texture->scale == 1.0f &&
+        // Resolves kept at guest resolution: box downsample by the integer ratio (by twice that from
+        // a downsample source), or the host texel at each guest texel's sample position.
+        const uint32_t boxDown = args.guestResolution && args.texture != nullptr && args.texture->scale == 1.0f &&
             args.surface->scale > 1.0f ? uint32_t(args.surface->scale + 0.5f) : 0u;
         if (args.copy && args.texture != nullptr && !RenderFormatIsDepth(args.surface->format) &&
             (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || boxDown >= 2))
@@ -994,9 +1003,9 @@ namespace XenosBridge
                 target = RenderRect(r.left, r.top, std::min<int32_t>(r.right, textureWidth), std::min<int32_t>(r.bottom, textureHeight));
             }
             // The guest's sample selects >= 4 (averages) all mean "average all four" in the shader; 5-7
-            // are the shader's own downsamples and must not leak through from the guest. With bit 27
-            // clear (no 2x2 source), 5-7 are the box downsample (boxDown).
-            const uint32_t sampleSelect = boxDown >= 2 ? std::min(boxDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
+            // are the shader's own box downsamples (boxDown) and must not leak through from the guest.
+            // Without a downsample source the guest's select is 0; 1-3 there are the guest samples.
+            const uint32_t sampleSelect = boxDown >= 2 ? std::min(boxDown, 4u) + (args.guestSample ? -1 : 3) : std::min(args.sampleSelect, 4u);
             commandList->setPipeline(pipeline.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, float(textureWidth), float(textureHeight), 0.0f, 1.0f));
             commandList->setScissors(target);
@@ -4089,10 +4098,10 @@ namespace XenosBridge
         }
     }
 
-    static GuestTexture* GetResolveTexture(uint32_t destBase, GuestSurface* surface, uint32_t width, uint32_t height, bool reflection = false)
+    static GuestTexture* GetResolveTexture(uint32_t destBase, GuestSurface* surface, uint32_t width, uint32_t height, bool guestResolution = false)
     {
         const uint64_t textureKey = (uint64_t(destBase) << 32) ^ (uint64_t(width) << 20) ^
-            (uint64_t(height) << 8) ^ uint64_t(surface->format) ^ (reflection ? (1ull << 62) : 0);
+            (uint64_t(height) << 8) ^ uint64_t(surface->format) ^ (guestResolution ? (1ull << 62) : 0);
         auto& texture = g_resolveTextures[textureKey];
         if (texture == nullptr)
         {
@@ -4103,10 +4112,14 @@ namespace XenosBridge
             // guest resolution: the mirror shader blurs its 320x180 reflection with 4 taps one guest
             // texel apart, smooth on the console's bilinear but 4 sharp copies of every edge on a
             // scaled texture. The resolve averages each k x k block, like the console's 4x MSAA
-            // resolve.
+            // resolve. The post-processing chain (issue #14) has the same problem: its blurs
+            // (rage_postfx/8 and /9, 7 taps one guest texel apart) expect a 320x180 image with the
+            // detail of 320x180 texels; on a scaled one every bright edge became 7 copies k host
+            // pixels apart (stripes, crosses around lights). Its downsample resolves and the
+            // resolves of its reduction passes (Resolve) stay at guest resolution.
             const float k = surface->scale;
             const bool integerScale = k == 2.0f || k == 3.0f || k == 4.0f;
-            const float scale = reflection && integerScale ? 1.0f : surface->scale;
+            const float scale = guestResolution && integerScale ? 1.0f : surface->scale;
             texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
             // Depth resolves are written by video.cpp's depth copy pass (a depth attachment) and
             // sampled through a depth-aspect view, which plume derives from DEPTH_TARGET.
@@ -4382,11 +4395,40 @@ namespace XenosBridge
             textureWidth = surface->width;
         if (textureHeight == 0 || textureHeight > surface->height)
             textureHeight = surface->height;
+        // GTA IV downsamples by resolving a 1x surface through a 4x MSAA view of the same EDRAM
+        // (half the pitch, 2x2 samples per pixel) with sample averaging. Host surfaces are keyed by
+        // pitch, so take the data from the 1x surface when it holds the newer content.
+        const uint32_t msaa = (Reg(RB_SURFACE_INFO) >> 16) & 3;
+        if (copy && !fromDepth && msaa == 2)
+        {
+            auto it = g_surfaces.find(ColorSurfaceKey(source, (Reg(RB_SURFACE_INFO) & 0x3FFF) * 2));
+            if (it != g_surfaces.end() && it->second != nullptr && LastSurfaceWrite(it->second) > LastSurfaceWrite(surface))
+            {
+                args.downsampleSource = it->second;
+                args.sampleSelect = (copyControl >> 4) & 7;
+                ++g_downsampleResolves;
+            }
+        }
+
+        // Resolves kept at guest resolution (GetResolveTexture): planar reflections and the
+        // downsamples average each texel's block (the console's 4x MSAA resolve averages too).
+        // Surfaces a reduction pass drew last take the host texel at each guest texel's sample
+        // position: the pass computed it from guest-resolution inputs exactly as the console does
+        // (rage_postfx/8 at 3x: 0.03 % from the pass emulated at 320x180; the block average is a
+        // softer image, 1.8 %). RELIBERTY_XENOS_POSTFX_SCALED=1: the post-processing chain stays
+        // scaled (old behaviour, A/B).
         static const bool s_reflectionScaled = Debug::Get("XENOS_REFLECTION_SCALED") != nullptr;
-        args.reflection = copy && !fromDepth && !s_reflectionScaled && g_clipPlaneSurfaces.count(surface) != 0;
-        args.texture = copy ? GetResolveTexture(destBase, surface, textureWidth, textureHeight, args.reflection) : nullptr;
+        static const bool s_postFxScaled = Debug::Get("XENOS_POSTFX_SCALED") != nullptr;
+        const bool reflection = !s_reflectionScaled && g_clipPlaneSurfaces.count(surface) != 0;
+        const bool downsample = !s_postFxScaled && args.downsampleSource != nullptr;
+        const bool reduction = !s_postFxScaled && !reflection && !downsample && g_reductionSurfaces.count(surface) != 0;
+        args.guestResolution = copy && !fromDepth && (reflection || downsample || reduction);
+        args.guestSample = reduction;
+        args.texture = copy ? GetResolveTexture(destBase, surface, textureWidth, textureHeight, args.guestResolution) : nullptr;
         if (args.texture != nullptr && args.texture->scale == surface->scale)
-            args.reflection = false; // non-integer scale: plain scaled copy
+            args.guestResolution = false; // non-integer scale: plain scaled copy
+        if (args.guestResolution && !reflection)
+            g_reductionTextures.insert(args.texture);
 
         // Temporal AA (issue #47): a depth resolve texture keeps the view matrices of the depth
         // surface it resolves, so the composite that samples it finds them (by texture, the way
@@ -4408,20 +4450,6 @@ namespace XenosBridge
             args.clamp7e3 = (format == 3 || format == 12) && !s_noResolveClamp;
         }
 
-        // GTA IV downsamples by resolving a 1x surface through a 4x MSAA view of the same EDRAM
-        // (half the pitch, 2x2 samples per pixel) with sample averaging. Host surfaces are keyed by
-        // pitch, so take the data from the 1x surface when it holds the newer content.
-        const uint32_t msaa = (Reg(RB_SURFACE_INFO) >> 16) & 3;
-        if (copy && !fromDepth && msaa == 2)
-        {
-            auto it = g_surfaces.find(ColorSurfaceKey(source, (Reg(RB_SURFACE_INFO) & 0x3FFF) * 2));
-            if (it != g_surfaces.end() && it->second != nullptr && LastSurfaceWrite(it->second) > LastSurfaceWrite(surface))
-            {
-                args.downsampleSource = it->second;
-                args.sampleSelect = (copyControl >> 4) & 7;
-                ++g_downsampleResolves;
-            }
-        }
         static const bool s_noColorClears = Debug::Get("XENOS_NO_COLOR_CLEARS") != nullptr;
         args.clearColor = clearColor && !s_noColorClears && !fromDepth; // the source surface is cleared as color
         static const bool s_keepDepth = Debug::Get("XENOS_KEEP_DEPTH_ON_RESOLVE") != nullptr;
@@ -5048,6 +5076,33 @@ namespace XenosBridge
                 continue;
             const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + slot * 6), fetch1 = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 1);
             if ((fetch0 & 3) == 2 && g_resolveByAddress.count(fetch1 & 0x1FFFF000) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether a draw is a reduction pass: a fetch constant the pixel shader declares points at a
+    // guest-resolution downsample or reduction resolve no smaller than the draw's viewport. The
+    // post-processing downsamples, blurs and luminance steps are; the composite, which magnifies
+    // the 320x180 bloom onto the scene, is not.
+    static bool IsReductionPass(const uint8_t* container, const RenderViewport& viewport)
+    {
+        if (g_reductionTextures.empty() || viewport.width <= 0.0f || viewport.height <= 0.0f)
+            return false;
+        const uint32_t samplerMask = PixelShaderSamplerMask(container);
+        for (uint32_t slot = 0; slot < 16; slot++)
+        {
+            if ((samplerMask & (1u << slot)) == 0)
+                continue;
+            const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + slot * 6), fetch1 = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 1),
+                fetch2 = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 2);
+            if ((fetch0 & 3) != 2)
+                continue;
+            auto it = g_resolveByAddress.find(fetch1 & 0x1FFFF000);
+            if (it == g_resolveByAddress.end() || g_reductionTextures.count(it->second) == 0)
+                continue;
+            const float width = float((fetch2 & 0x1FFF) + 1), height = float(((fetch2 >> 13) & 0x1FFF) + 1);
+            if (viewport.width <= width && viewport.height <= height)
                 return true;
         }
         return false;
@@ -6965,6 +7020,10 @@ namespace XenosBridge
                 g_clipPlaneSurfaces.insert(GetColorSurface(0));
             else
                 g_clipPlaneSurfaces.erase(GetColorSurface(0));
+            if (shadowRasterScale == 0.0f && IsReductionPass(psContainer, args.viewport))
+                g_reductionSurfaces.insert(GetColorSurface(0));
+            else
+                g_reductionSurfaces.erase(GetColorSurface(0));
         }
         for (uint32_t i = 0; i < 3; i++)
         {
@@ -7101,6 +7160,8 @@ namespace XenosBridge
         g_surfaceWrites.clear();
         g_pendingDepthRestores.clear();
         g_clipPlaneSurfaces.clear();
+        g_reductionSurfaces.clear();
+        g_reductionTextures.clear();
         g_resolveTextures.clear();
         g_resolveSources.clear();
         g_resolveByAddress.clear();
