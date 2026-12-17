@@ -5771,6 +5771,20 @@ static void FlushRenderStateForRenderThread()
 
     FlushBarriers();
 
+    // The framebuffer leaves out the depth target of a draw with depth and stencil off (and the
+    // colour target of one without colour writes), as SanitizePipelineState does for the pipeline,
+    // so it must be picked again when that changes, not only when the bound surfaces do. A
+    // depth-tested draw after a depth-less one on the same surfaces kept the colour-only
+    // framebuffer, its pipeline did not match the render pass and RADV drew nothing (the boat
+    // spray blinked). RELIBERTY_XENOS_KEEP_FRAMEBUFFER restores the old rule (A/B).
+    static const bool s_keepFramebuffer = Debug::Get("XENOS_KEEP_FRAMEBUFFER") != nullptr;
+    static GuestSurface* s_framebufferColor = nullptr;
+    static GuestSurface* s_framebufferDepth = nullptr;
+    if (!s_keepFramebuffer && (renderTarget != s_framebufferColor || depthStencil != s_framebufferDepth))
+        g_dirtyStates.renderTargetAndDepthStencil = true;
+    s_framebufferColor = renderTarget;
+    s_framebufferDepth = depthStencil;
+
     SetFramebuffer(renderTarget, depthStencil, false);
     // Debug: RELIBERTY_XENOS_FORCE_VIEWPORT re-sends the dynamic viewport and scissor for every
     // draw (internal passes set their own; A/B for a stale dynamic state).

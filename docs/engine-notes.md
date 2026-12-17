@@ -2449,3 +2449,31 @@ At 3x the bloom layer's high-frequency content now matches 1x (mean |x - 3x3 blu
 1x 0.041; the box-averaged first attempt had 0.018). The chain's textures are guest-size and the
 1x path is unchanged (the scale must be an integer >= 2). At 1.5x the chain stays scaled.
 `RELIBERTY_XENOS_POSTFX_SCALED=1` restores the scaled chain for A/B.
+
+## Boat spray blinking: a framebuffer without the draw's depth target (2026-12-17)
+
+Driving a boat (bookmark `2026-12-17 02:27`, a `jetmax` from `spawn_car`), the spray behind it
+showed for single frames and was missing otherwise. Dark patches came and went on the water, and
+distant lamps faded at the same moments. v0.9.0 does the same, so it is not a recent regression.
+
+The spray is `gta_rmptfx_litsprite` (quad lists, depth tested, no depth writes). Its draws were
+issued and translated every frame with the same state, vertices and constants, and the vertex
+shader emulated on the traced inputs (`tools/shaderemu`) put the quads on screen in every frame.
+Still, a frame dump right after the first particle draw (`after gta_rmptfx_litsprite`, pixel shader
+forced magenta) had them in only 2-4 of 16 frames. The draw was lost whatever it did: with depth
+test, culling and clip planes off, and even with a vertex shader override that drew a fixed
+rectangle from `SV_VertexID` alone. What followed it was the framebuffer bound for the draw: when
+the spray showed, it was the one for (scene colour, scene depth); otherwise it was another one.
+
+`FlushRenderStateForRenderThread` leaves the depth target out of the framebuffer when a draw has
+depth and stencil off (and the colour target when it writes no colour), the same as
+`SanitizePipelineState` does for the pipeline's formats. But `SetFramebufferImpl` only picks a
+framebuffer when `renderTargetAndDepthStencil` is dirty, and that flag follows the bound surfaces,
+not whether the draw uses them. A depth-tested draw after a depth-less one on the same surfaces
+kept the colour-only framebuffer, so its pipeline (with a depth format) did not match the render
+pass, and RADV drew nothing. The draw before the particles changes from frame to frame, hence the
+blinking. The framebuffer is now picked again whenever the colour / depth pair the draw uses
+changes: the spray shows in 16 of 16 screenshots and the dark patches next to the boat are gone
+(13 of 16 dumps of the first particle draw have it, against 2-4 before), at 5-20 more framebuffer
+changes per frame. Other depth-tested draws after depth-less ones were exposed the same way; the
+fading distant lamps are probably among them (not checked separately). `RELIBERTY_XENOS_KEEP_FRAMEBUFFER=1` restores the old rule for A/B.

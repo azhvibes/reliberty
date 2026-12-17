@@ -51,6 +51,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_DEPTH_AS_COLOR_EVERY_FRAME` | rebuild the depth-as-colour copy of a depth resolve on every fetch, not once per resolve (A/B for a stale derived copy) |
 | `XENOS_PASS_BARRIER=<mask>` | OR these bits into the live `pass_barrier` mask from the start (1 upload, 2 resolve, 4 clear, 8 colour->depth, 16 depth->colour, 32 depth restore, 64 copy region); the headless runner recreates the live directory, so a prepared file does not survive |
 | `XENOS_DEPTH_BARRIER` | force a same-layout depth/stencil barrier for every draw (every draw is its own render pass without subpass dependencies, and barriers are only emitted on layout changes) |
+| `XENOS_KEEP_FRAMEBUFFER` | pick the framebuffer again only when the bound surfaces change, not when a draw starts or stops using its depth or colour target (old behaviour: a depth-tested draw after a depth-less one on the same surfaces draws nothing; the boat spray and patches of water blink) |
 | `XENOS_FORCE_VIEWPORT` | re-send the dynamic viewport and scissor for every draw (A/B for a stale dynamic state) |
 | `XENOS_SHADER_OVERRIDE_DIR=<dir>` | replace game shaders that have `<dir>/<pass>_<n>.spv` (see Shader probes) |
 | `XENOS_DEBUG_PS_SHADER=<name>` | draw magenta (alpha 1, every target) instead of pixel shaders whose file name contains this, to see where and whether a pass writes |
