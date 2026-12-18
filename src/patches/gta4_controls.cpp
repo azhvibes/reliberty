@@ -25,7 +25,8 @@
 // sub_82442D38(ped) (the trigger held) starts the drive-by and keeps it aiming; the drive-by task
 // only shoots while VEH_ATTACK itself is held (its fire flag, read directly). While Key_VehAim is
 // held and the player is in a vehicle, sub_82442D38 sees VEH_ATTACK held: the gun comes up and
-// stays up, and fires with the fire key. See docs/engine-notes.md (issue #10).
+// stays up, and fires with the fire key. The reticle (sub_8212C320) gets the same. See
+// docs/engine-notes.md (issue #10).
 
 #include <stdafx.h>
 #include "gta4_controls.h"
@@ -454,6 +455,7 @@ PPC_FUNC(sub_82592AA0)
 
 PPC_EXTERN_FUNC(sub_823C6AB0); // the ped's CControl when it is the local player's ped, else 0
 PPC_EXTERN_FUNC(sub_82236588); // the ped is in a vehicle
+PPC_EXTERN_FUNC(sub_822FDDA0); // the ped of player r3
 
 namespace
 {
@@ -461,7 +463,7 @@ namespace
     // Clobbers the volatile registers.
     uint8_t* VehAimValue(PPCContext& ctx, uint8_t* base, uint32_t ped)
     {
-        if (!g_vehAim)
+        if (!g_vehAim || ped == 0)
             return nullptr;
         ctx.r3.u32 = ped;
         sub_823C6AB0(ctx, base);
@@ -474,6 +476,28 @@ namespace
             return nullptr;
         return static_cast<uint8_t*>(g_memory.Translate(control + kActionsOffset + kVehAttack * 12));
     }
+
+    // While Key_VehAim is held and `ped` is the player in a vehicle, shows VEH_ATTACK held until
+    // Release. Clobbers the volatile registers.
+    struct VehAimHold
+    {
+        uint8_t* io = nullptr;
+        uint8_t current = 0;
+
+        VehAimHold(PPCContext& ctx, uint8_t* base, uint32_t ped) : io(VehAimValue(ctx, base, ped))
+        {
+            if (io == nullptr)
+                return;
+            current = io[2];
+            io[2] = uint8_t(0xFF ^ io[0]);
+        }
+
+        void Release()
+        {
+            if (io != nullptr)
+                io[2] = current;
+        }
+    };
 }
 
 // The trigger held (sub_82442D38(ped)): in a vehicle VEH_ATTACK (VEH_ATTACK2 in type 4), on foot
@@ -483,12 +507,20 @@ extern "C" PPC_FUNC(__imp__sub_82442D38);
 PPC_FUNC(sub_82442D38)
 {
     const uint32_t ped = ctx.r3.u32;
-    uint8_t* io = VehAimValue(ctx, base, ped);
-    const uint8_t current = io != nullptr ? io[2] : 0;
-    if (io != nullptr)
-        io[2] = uint8_t(0xFF ^ io[0]);
+    VehAimHold hold(ctx, base, ped);
     ctx.r3.u32 = ped;
     __imp__sub_82442D38(ctx, base);
-    if (io != nullptr)
-        io[2] = current;
+    hold.Release();
+}
+
+// The player's reticle (sub_8212C320, no arguments): in a vehicle with a drive-by task (type 1049)
+// it shows while VEH_ATTACK is held, read directly. With Key_VehAim it shows while aiming too.
+extern "C" PPC_FUNC(__imp__sub_8212C320);
+PPC_FUNC(sub_8212C320)
+{
+    ctx.r3.u32 = 0;
+    sub_822FDDA0(ctx, base);
+    VehAimHold hold(ctx, base, ctx.r3.u32);
+    __imp__sub_8212C320(ctx, base);
+    hold.Release();
 }

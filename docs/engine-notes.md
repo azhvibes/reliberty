@@ -2504,7 +2504,8 @@ fading distant lamps are probably among them (not checked separately). `RELIBERT
   of the window and nothing is fired (task log: state 4, fire 0 for 9 s; ammo unchanged), until
   the fire key is held too (fire 1, shots). Forcing `sub_82444C28` to say no instead kept the task
   in state 2, where the gun never comes up.
-- **Not done: the reticle.** The aiming circle only shows while shooting, aim-only has none. It
-  is drawn by the HUD (`sub_82199E88` component draws, `sub_82198988` quads) after the fire
-  request (`sub_823A8A40` passes `sub_82442C60` to `sub_823A6400`); what the HUD keys it on is
-  still open.
+- **Reticle.** The player's reticle and weapon HUD (`sub_8212C320`, no arguments, ped from
+  `sub_822FDDA0(0)`) show in a vehicle with a drive-by task (1049, or 733) while VEH_ATTACK is held
+  and VEH_CINEMATIC_CAMERA isn't, read directly. With `Key_VehAim` it sees VEH_ATTACK held as
+  well: the circle and the ammo show while aiming (550 / 50 until the fire key, then 45 and 42).
+  The HUD's draws themselves are `sub_82199E88` (components) and `sub_82198988` (quads).
