@@ -16,6 +16,8 @@ CONFIG_DEFINE("KeyboardMouse", bool, MouseLook, true, false);
 CONFIG_DEFINE("KeyboardMouse", float, MouseSensitivity, 5.0f, false);
 CONFIG_DEFINE("KeyboardMouse", bool, InvertMouse, false, false);
 CONFIG_DEFINE("KeyboardMouse", std::string, Key_Walk, "Left Alt", false);
+// Drive-by aim without firing (the pad's drive-by aims and fires on one button); fire with VehAttack.
+CONFIG_DEFINE("KeyboardMouse", std::string, Key_VehAim, "Mouse2", false);
 #define GTA4_ACTION(index, name, kind, binding) CONFIG_DEFINE("KeyboardMouse", std::string, Key_##name, binding, false);
 #include <patches/gta4_actions.inl>
 #undef GTA4_ACTION

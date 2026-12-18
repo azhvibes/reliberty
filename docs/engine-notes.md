@@ -2477,3 +2477,35 @@ changes: the spray shows in 16 of 16 screenshots and the dark patches next to th
 (13 of 16 dumps of the first particle draw have it, against 2-4 before), at 5-20 more framebuffer
 changes per frame. Other depth-tested draws after depth-less ones were exposed the same way; the
 fading distant lamps are probably among them (not checked separately). `RELIBERTY_XENOS_KEEP_FRAMEBUFFER=1` restores the old rule for A/B.
+
+## Phone keys and drive-by aim on the keyboard (2026-12-18, issue #10)
+
+- **Script pad.** The mission scripts, the phone among them, read pad buttons, not CControl
+  actions: `IS_BUTTON_PRESSED` (`0x82593130`), `IS_BUTTON_JUST_PRESSED` (`0x82593178`) and
+  `GET_PAD_STATE` (`0x82593630`) go through `sub_82592940` / `sub_82592AA0` (pad, button). Those
+  read a CPad of 188 bytes per pad at `0x82ACBD60` (pads 0-3 all mean the player's pad, its index
+  at `0x82A22D04`; 4 and up a pad at `0x82ACC050`): one int per button in the new state at +4 and
+  the old one at +84. The button numbers are the PAD_BUTTON order (0-3 the sticks, 4 LB, 5 LT,
+  6 RB, 7 RT, 8-11 d-pad up / down / left / right, 12 Start, 13 Back, 14 X, 15 Y, 16 A, 17 B,
+  18 / 19 the stick clicks). So Enter and Backspace (MENU_ACCEPT / MENU_CANCEL) did nothing to
+  the phone. The keys now press A, B and the d-pad in those two lookups only, so the actions the
+  pad layout puts on them (sprint, reload, weapons) stay off. Measured in a car headless: Up takes
+  the phone out, Enter opens its menu, Backspace goes back, Backspace again puts it away.
+- **Drive-by.** `sub_82442D38(ped)` is the trigger held: in a vehicle VEH_ATTACK (VEH_ATTACK2 in
+  vehicles of type 4), on foot ATTACK, ATTACK2, AIM and others. The player's in-vehicle control
+  (`sub_8234AD58`) starts the drive-by on it. The drive-by task (type 1049, update
+  `sub_82447DE8(task, ped)`) is a state machine at +68: 2 starts (`sub_82444C28`, "may shoot
+  now", must say yes to go on), 4 aims and shoots (the other states not looked at). In state 4 the
+  fire flag +73 is set when the aim is on target, then cleared again unless VEH_ATTACK itself is
+  held (read directly, not through `sub_82442D38`). `sub_82442C60` (task 1049 in state 4 with +73)
+  and `sub_824436D8` read it and shoot.
+- **Aim without firing.** With `Key_VehAim` held and the player in a vehicle, `sub_82442D38` sees
+  VEH_ATTACK held. The drive-by starts and stays in state 4 with +73 at 0: the arm and gun are out
+  of the window and nothing is fired (task log: state 4, fire 0 for 9 s; ammo unchanged), until
+  the fire key is held too (fire 1, shots). Forcing `sub_82444C28` to say no instead kept the task
+  in state 2, where the gun never comes up.
+- **Reticle.** The player's reticle and weapon HUD (`sub_8212C320`, no arguments, ped from
+  `sub_822FDDA0(0)`) show in a vehicle with a drive-by task (1049, or 733) while VEH_ATTACK is held
+  and VEH_CINEMATIC_CAMERA isn't, read directly. With `Key_VehAim` it sees VEH_ATTACK held as
+  well: the circle and the ammo show while aiming (550 / 50 until the fire key, then 45 and 42).
+  The HUD's draws themselves are `sub_82199E88` (components) and `sub_82198988` (quads).

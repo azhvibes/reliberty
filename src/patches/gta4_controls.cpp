@@ -13,6 +13,20 @@
 //
 // Mouse look: hooked cameras take the look delta 1:1 (gta4_camera_look.cpp). While none has taken it
 // lately (vehicles, the sniper scope, ...), it is turned into look-stick deflection here instead.
+//
+// Script buttons (issue #10): the mission scripts, the phone among them (answer, hang up, its menus),
+// read the pad's buttons, not the actions: IS_BUTTON_PRESSED / IS_BUTTON_JUST_PRESSED(pad, button)
+// look up the script pad (CPad, 188 bytes per pad at 0x82ACBD60, new state at +4, old at +84;
+// sub_82592940 / sub_82592AA0). The button numbers are the PAD_BUTTON order of the scripts (8-11
+// the d-pad, 16 A, 17 B). The menu arrows, accept and cancel keys press those buttons for the scripts
+// only, so the actions the pad layout gives A, B and the d-pad (sprint, reload, weapons) stay off.
+//
+// Drive-by aim (issue #10): the pad's drive-by aims and fires while VEH_ATTACK is held. In a vehicle,
+// sub_82442D38(ped) (the trigger held) starts the drive-by and keeps it aiming; the drive-by task
+// only shoots while VEH_ATTACK itself is held (its fire flag, read directly). While Key_VehAim is
+// held and the player is in a vehicle, sub_82442D38 sees VEH_ATTACK held: the gun comes up and
+// stays up, and fires with the fire key. The reticle (sub_8212C320) gets the same. See
+// docs/engine-notes.md (issue #10).
 
 #include <stdafx.h>
 #include "gta4_controls.h"
@@ -61,6 +75,18 @@ namespace
     constexpr uint32_t kMoveFirst = 12, kMoveLast = 15;
     constexpr uint32_t kFrontendFirst = 64, kFrontendLast = 84;
     constexpr uint32_t kMenuOnlyFirst = 79, kMenuOnlyLast = 84;
+    constexpr uint32_t kVehAttack = 38;
+
+    // The script pad's button (PAD_BUTTON number) each menu action presses for the scripts.
+    constexpr std::pair<uint32_t, uint32_t> kScriptButtons[] =
+    {
+        { 64, 9 },  // MenuDown: d-pad down
+        { 65, 8 },  // MenuUp: d-pad up
+        { 66, 10 }, // MenuLeft: d-pad left
+        { 67, 11 }, // MenuRight: d-pad right
+        { 77, 16 }, // MenuAccept: A
+        { 78, 17 }, // MenuCancel: B
+    };
 
     // A binding's inputs: scancodes, mouse buttons (1..5), wheel directions.
     struct Input
@@ -110,6 +136,7 @@ namespace
     {
         std::vector<Input> actions[std::size(kActions)];
         std::vector<Input> walk;
+        std::vector<Input> vehAim;
     };
 
     // The settings menu changes bindings from another thread (SetBinding): they are parsed again
@@ -127,6 +154,7 @@ namespace
             for (size_t i = 0; i < std::size(kActions); i++)
                 s_bindings.actions[i] = Parse(kActions[i].binding->Value);
             s_bindings.walk = Parse(Config::Key_Walk.Value);
+            s_bindings.vehAim = Parse(Config::Key_VehAim.Value);
             s_version = version;
         }
         return s_bindings;
@@ -202,9 +230,15 @@ namespace
     std::atomic<uint16_t> g_padButtons{ 0 }; // GTA4Controls::PadButtons
     constexpr uint32_t kPhoneTakeOut = 21, kPhonePutAway = 22;
 
+    // Script pad buttons (bit = PAD_BUTTON number) the keys hold in this and the previous update, and
+    // whether Key_VehAim is held. Written by CControl::Update and read by the scripts and the
+    // drive-by, all on the game thread.
+    uint32_t g_scriptButtons = 0, g_scriptButtonsBefore = 0;
+    bool g_vehAim = false;
+
     // Testing aid: RELIBERTY_AUTOKEY=<start s>,<end s>,<action>[;...] holds an action (the names in
-    // gta4_actions.inl, e.g. MoveUp, Sprint, Enter) between those times after gameplay start, as
-    // if its key were held.
+    // gta4_actions.inl, e.g. MoveUp, Sprint, Enter, or VehAim for Key_VehAim) between those times
+    // after gameplay start, as if its key were held.
     struct AutoKey { float start, end; std::string action; };
 
     const std::vector<AutoKey>& AutoKeys()
@@ -305,6 +339,9 @@ void GTA4_InjectControls(PPCRegister& r31)
                 std::chrono::steady_clock::now().time_since_epoch()).count() - start) * 1e-9);
 
     g_padButtons = 0;
+    g_scriptButtonsBefore = g_scriptButtons;
+    g_scriptButtons = 0;
+    g_vehAim = false;
     if (!GameWindow::s_isFocused && !Config::AllowBackgroundInput && autoKeySeconds < 0.0f)
         return;
     // The cheats and settings menus have the keyboard and mouse (their scrolling isn't kept for later either).
@@ -325,6 +362,7 @@ void GTA4_InjectControls(PPCRegister& r31)
     const bool walk = input.Pressed(bindings.walk);
     uint8_t* values = static_cast<uint8_t*>(g_memory.Translate(control + kActionsOffset));
     uint16_t padButtons = 0;
+    uint32_t scriptButtons = 0;
 
     for (size_t i = 0; i < std::size(kActions); i++)
     {
@@ -337,6 +375,9 @@ void GTA4_InjectControls(PPCRegister& r31)
         if (!input.Pressed(bindings.actions[i]) && !(autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds)))
             continue;
 
+        for (const auto& [index, button] : kScriptButtons)
+            if (action.index == index)
+                scriptButtons |= 1u << button;
         if (action.index == kPhoneTakeOut)
             padButtons |= XAMINPUT_GAMEPAD_DPAD_UP;
         else if (action.index == kPhonePutAway)
@@ -359,6 +400,14 @@ void GTA4_InjectControls(PPCRegister& r31)
     }
 
     g_padButtons = padButtons;
+    // The d-pad the phone keys hold reaches the script pad itself (one update later): pressing it
+    // here too would make two presses.
+    if (padButtons & XAMINPUT_GAMEPAD_DPAD_UP)
+        scriptButtons &= ~(1u << 8);
+    if (padButtons & XAMINPUT_GAMEPAD_DPAD_DOWN)
+        scriptButtons &= ~(1u << 9);
+    g_scriptButtons = scriptButtons;
+    g_vehAim = !menu && (input.Pressed(bindings.vehAim) || (autoKeySeconds >= 0.0f && AutoKeyHeld("VehAim", autoKeySeconds)));
 
     // Mouse look where no camera takes it 1:1.
     static auto s_previous = std::chrono::steady_clock::now();
@@ -380,4 +429,98 @@ void GTA4_InjectControls(PPCRegister& r31)
             }
         }
     }
+}
+
+// IS_BUTTON_PRESSED and GET_PAD_STATE: sub_82592940(pad, button) returns the button's value in the
+// script pad. Pads 0-3 all read the player's pad.
+extern "C" PPC_FUNC(__imp__sub_82592940);
+PPC_FUNC(sub_82592940)
+{
+    const uint32_t pad = ctx.r3.u32, button = ctx.r4.u32;
+    __imp__sub_82592940(ctx, base);
+    if (ctx.r3.u32 == 0 && pad < 4 && button < 32 && (g_scriptButtons >> button & 1) != 0)
+        ctx.r3.u64 = 255;
+}
+
+// IS_BUTTON_JUST_PRESSED: sub_82592AA0(pad, button), pressed in the script pad's new state and not
+// in its old one.
+extern "C" PPC_FUNC(__imp__sub_82592AA0);
+PPC_FUNC(sub_82592AA0)
+{
+    const uint32_t pad = ctx.r3.u32, button = ctx.r4.u32;
+    __imp__sub_82592AA0(ctx, base);
+    if ((ctx.r3.u32 & 0xFF) == 0 && pad < 4 && button < 32 && ((g_scriptButtons & ~g_scriptButtonsBefore) >> button & 1) != 0)
+        ctx.r3.u64 = 1;
+}
+
+PPC_EXTERN_FUNC(sub_823C6AB0); // the ped's CControl when it is the local player's ped, else 0
+PPC_EXTERN_FUNC(sub_82236588); // the ped is in a vehicle
+PPC_EXTERN_FUNC(sub_822FDDA0); // the ped of player r3
+
+namespace
+{
+    // VEH_ATTACK's ioValue while Key_VehAim is held and `ped` is the player in a vehicle, else null.
+    // Clobbers the volatile registers.
+    uint8_t* VehAimValue(PPCContext& ctx, uint8_t* base, uint32_t ped)
+    {
+        if (!g_vehAim || ped == 0)
+            return nullptr;
+        ctx.r3.u32 = ped;
+        sub_823C6AB0(ctx, base);
+        const uint32_t control = ctx.r3.u32;
+        if (control == 0)
+            return nullptr;
+        ctx.r3.u32 = ped;
+        sub_82236588(ctx, base);
+        if ((ctx.r3.u32 & 0xFF) == 0)
+            return nullptr;
+        return static_cast<uint8_t*>(g_memory.Translate(control + kActionsOffset + kVehAttack * 12));
+    }
+
+    // While Key_VehAim is held and `ped` is the player in a vehicle, shows VEH_ATTACK held until
+    // Release. Clobbers the volatile registers.
+    struct VehAimHold
+    {
+        uint8_t* io = nullptr;
+        uint8_t current = 0;
+
+        VehAimHold(PPCContext& ctx, uint8_t* base, uint32_t ped) : io(VehAimValue(ctx, base, ped))
+        {
+            if (io == nullptr)
+                return;
+            current = io[2];
+            io[2] = uint8_t(0xFF ^ io[0]);
+        }
+
+        void Release()
+        {
+            if (io != nullptr)
+                io[2] = current;
+        }
+    };
+}
+
+// The trigger held (sub_82442D38(ped)): in a vehicle VEH_ATTACK (VEH_ATTACK2 in type 4), on foot
+// ATTACK and others. Starts the player's drive-by and keeps it going; with Key_VehAim held it sees
+// VEH_ATTACK held, the game's own conditions (controls off, ...) still apply.
+extern "C" PPC_FUNC(__imp__sub_82442D38);
+PPC_FUNC(sub_82442D38)
+{
+    const uint32_t ped = ctx.r3.u32;
+    VehAimHold hold(ctx, base, ped);
+    ctx.r3.u32 = ped;
+    __imp__sub_82442D38(ctx, base);
+    hold.Release();
+}
+
+// The player's reticle (sub_8212C320, no arguments): in a vehicle with a drive-by task (type 1049)
+// it shows while VEH_ATTACK is held, read directly. With Key_VehAim it shows while aiming too.
+extern "C" PPC_FUNC(__imp__sub_8212C320);
+PPC_FUNC(sub_8212C320)
+{
+    ctx.r3.u32 = 0;
+    sub_822FDDA0(ctx, base);
+    VehAimHold hold(ctx, base, ctx.r3.u32);
+    __imp__sub_8212C320(ctx, base);
+    hold.Release();
 }
