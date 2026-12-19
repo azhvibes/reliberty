@@ -878,6 +878,11 @@ namespace XenosBridge
     static std::unordered_map<uint64_t, CachedTexture> g_textureCache;
     static uint64_t g_texturesEvicted = 0;
     static std::unordered_map<uint32_t, GuestTexture*> g_resolveByAddress;
+    // Colour resolves kept through a resolution switch (ApplyResolutionScaleChange) at their old
+    // scale, for addresses the game has not resolved to again since: what it renders once and keeps
+    // sampling, e.g. the tree crown impostors the sun shadow casters use as their mask (without them
+    // trees cast no shadow after a switch). Released at the next resolve to the address.
+    static std::unordered_map<uint32_t, GuestTexture*> g_carriedResolves;
     // Bumped when a resolve replaces what an address fetches as. The per-slot fetch memo in
     // GetTexture misses until then: the same fetch words mean the same texture for the rest of
     // the frame (content is rechecked once per frame, which the first miss of the frame still does).
@@ -2333,6 +2338,11 @@ namespace XenosBridge
                 LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} fetch slot {} 0x{:08X} {}x{} format {} dim {} tiled {} resolved {} rt edram 0x{:X} fmt {} pitch {}",
                     g_frameIndex, g_draws.load(), slot, address, fetchWidth, fetchHeight, fetch[1] & 0x3F, (fetch[5] >> 9) & 3, (fetch[0] >> 31) & 1,
                     resolved, Reg(RB_COLOR_INFO) & 0xFFF, (Reg(RB_COLOR_INFO) >> 16) & 0xF, Reg(RB_SURFACE_INFO) & 0x3FFF);
+        }
+        if (auto carried = g_carriedResolves.find(address); carried != g_carriedResolves.end() &&
+            (fetch[2] & 0x1FFF) + 1 == carried->second->width && ((fetch[2] >> 13) & 0x1FFF) + 1 == carried->second->height)
+        {
+            return carried->second;
         }
         if (auto it = g_resolveByAddress.find(address); it != g_resolveByAddress.end())
         {
@@ -4569,6 +4579,14 @@ namespace XenosBridge
             ++g_resolveGenerations[destBase];
             g_resolveSources[destBase] = surface;
             g_resolveByAddress[destBase] = args.texture;
+            if (auto carried = g_carriedResolves.find(destBase); carried != g_carriedResolves.end())
+            {
+                for (GuestTexture*& bound : g_boundTextures)
+                    if (bound == carried->second)
+                        bound = reinterpret_cast<GuestTexture*>(uintptr_t(1));
+                DestructResource(carried->second);
+                g_carriedResolves.erase(carried);
+            }
             ++g_resolveEpoch;
             std::lock_guard lock(g_debugSurfacesMutex);
             g_debugSurfaces[destBase & 0x1FFFF000] = surface;
@@ -4899,9 +4917,16 @@ namespace XenosBridge
     // 1x (overlays), so the rows are decided when the twin is next bound for drawing, with that
     // draw's mode. Before a resolve or a swap, pending clears use the old rule: only clears reaching
     // below the screen (the square shadow map) double. RELIBERTY_XENOS_TWIN_CLEAR_ROWS=0: never.
+    // A twin that does not exist yet at the clear is looked up again when the clear is flushed: after
+    // a resolution switch every surface is created again at its first use, and the shadow map's
+    // clear comes before the first draw on it. Without the twin the clear did not start the sun
+    // shadow pass, its resolves read the scene surface and left the map's resolve textures at the
+    // scene's scale; the stand-ins were then resolved into them (misplaced shadows until the next
+    // switch).
     struct PendingTwinClear
     {
         ClearArgs args{};
+        uint64_t missing[5] = {}; // surface keys of twins not created yet: depth, colour 0-3
         std::vector<std::pair<int32_t, int32_t>> offsets;
         bool fallbackDouble = false;
         uint32_t frame = 0;
@@ -4918,6 +4943,17 @@ namespace XenosBridge
         for (size_t i = 0; i < g_pendingTwinClears.size();)
         {
             PendingTwinClear& pending = g_pendingTwinClears[i];
+            for (uint32_t k = 0; k < 5; k++)
+            {
+                if (pending.missing[k] == 0)
+                    continue;
+                auto it = g_surfaces.find(pending.missing[k]);
+                if (it == g_surfaces.end() || it->second == nullptr)
+                    continue;
+                (k == 0 ? pending.args.depth : pending.args.color[k - 1]) = it->second;
+                pending.missing[k] = 0;
+                NoteSurfaceWrite(it->second);
+            }
             bool touches = msaa < 0;
             const auto matches = [&](GuestSurface* surface) { return surface != nullptr && (surface == a || surface == b); };
             touches |= matches(pending.args.depth);
@@ -4926,6 +4962,12 @@ namespace XenosBridge
             if (!touches)
             {
                 ++i;
+                continue;
+            }
+            const auto& color = pending.args.color;
+            if (pending.args.depth == nullptr && color[0] == nullptr && color[1] == nullptr && color[2] == nullptr && color[3] == nullptr)
+            {
+                g_pendingTwinClears.erase(g_pendingTwinClears.begin() + i); // no twin was ever created
                 continue;
             }
             int32_t twinMsaa = msaa;
@@ -5049,24 +5091,26 @@ namespace XenosBridge
             twin.rect.left *= 2;
             twin.rect.right *= 2;
             twin.depth = nullptr;
-            if (args.depth != nullptr)
+            PendingTwinClear pending;
+            // A twin not created yet is looked up again when the clear is flushed (PendingTwinClear).
+            const auto findTwin = [&](uint64_t key, uint32_t slot) -> GuestSurface*
             {
-                auto it = g_surfaces.find((1ull << 63) | (uint64_t(Reg(RB_DEPTH_INFO) & 0xFFF) << 32) | (pitch * 2));
-                if (it != g_surfaces.end())
-                    twin.depth = it->second;
-            }
-            bool any = twin.depth != nullptr;
+                auto it = g_surfaces.find(key);
+                if (it != g_surfaces.end() && it->second != nullptr)
+                    return it->second;
+                pending.missing[slot] = key;
+                return nullptr;
+            };
+            if (args.depth != nullptr)
+                twin.depth = findTwin((1ull << 63) | (uint64_t(Reg(RB_DEPTH_INFO) & 0xFFF) << 32) | (pitch * 2), 0);
+            bool any = args.depth != nullptr;
             for (uint32_t i = 0; i < 4; i++)
             {
                 twin.color[i] = nullptr;
                 if (args.color[i] == nullptr)
                     continue;
-                auto it = g_surfaces.find(ColorSurfaceKey(i, pitch * 2));
-                if (it != g_surfaces.end())
-                {
-                    twin.color[i] = it->second;
-                    any = true;
-                }
+                twin.color[i] = findTwin(ColorSurfaceKey(i, pitch * 2), 1 + i);
+                any = true;
             }
             // The clear runs in EDRAM tile space (no window offset), while the wide surface is drawn
             // per predicated tile at its screen position. Move the clear by the window offset that
@@ -5074,7 +5118,6 @@ namespace XenosBridge
             // Rows depend on how the twin is drawn next (see FlushTwinClears), so the clear waits.
             if (any)
             {
-                PendingTwinClear pending;
                 pending.args = twin;
                 const uint64_t binSelect = GpuCP::GetBinSelect();
                 if (binSelect == ~0ull || g_tileWiden)
@@ -7218,9 +7261,26 @@ namespace XenosBridge
         for (auto& [key, surface] : g_shadowTargets)
             if (surface != nullptr)
                 resources->push_back(surface);
+        // Colour resolves the game may keep sampling without resolving them again stay (see
+        // g_carriedResolves); one fetched under several addresses (tiled resolves) is made again anyway.
+        std::unordered_map<GuestTexture*, uint32_t> carry; // texture -> its address, ~0u for several
+        for (auto& [address, texture] : g_resolveByAddress)
+        {
+            if (texture == nullptr || RenderFormatIsDepth(texture->format))
+                continue;
+            auto [it, inserted] = carry.emplace(texture, address);
+            if (!inserted)
+                it->second = ~0u;
+        }
         for (auto& [key, texture] : g_resolveTextures)
             if (texture != nullptr)
-                resources->push_back(texture);
+            {
+                auto it = carry.find(texture);
+                if (it != carry.end() && it->second != ~0u)
+                    g_carriedResolves[it->second] = texture;
+                else
+                    resources->push_back(texture);
+            }
         for (auto& [key, cropped] : g_croppedResolves)
             if (cropped.texture != nullptr)
                 resources->push_back(cropped.texture);
