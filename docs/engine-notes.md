@@ -2542,3 +2542,19 @@ malformed and misplaced, most visible while driving, until the next switch.
   and VEH_CINEMATIC_CAMERA isn't, read directly. With `Key_VehAim` it sees VEH_ATTACK held as
   well: the circle and the ammo show while aiming (550 / 50 until the fire key, then 45 and 42).
   The HUD's draws themselves are `sub_82199E88` (components) and `sub_82198988` (quads).
+- **Keypad 8 in vehicles.** Keypad 8 is lean forward / helicopter pitch (VEH_MOVE_UP) and, with
+  the keypad acting as the d-pad, Up (take out phone, menu up). While the player drives (the ped
+  from the player info at `0x82C51C10[*0x82A2CFC8]` +1384, ped+568 bit `0x20000000`, the vehicle at
+  ped+2656, its driver at vehicle+3904), the keys of the steering and lean / pitch bindings don't
+  press the phone and menu arrows, and a key held that way stays off until released, so leaving the
+  vehicle with it held doesn't take out the phone.
+- **Changed defaults.** `config.toml` is written with every binding (at startup's first save, on
+  exit, on every settings change), so new defaults never reached existing configurations.
+  `Config::Load` moves bindings still on their v0.9.0 default to the new one once
+  (`KeyboardMouse.BindingsVersion` 0 -> 1); changed bindings stay.
+- **Checks (2026-12-20, 720p and 4K, headless).** With `AUTOKEY` `key:<keys>` (through the
+  bindings) on this branch and the pad on main at the same times, the same frames: weapons on foot
+  (fist, pistol, fist, SMG), the phone in a car (home, menu, back, away), the pause menu (open, map
+  mode, back, close). In the test save the player can't switch weapons or take out the phone until
+  he has moved once after the setup, on the pad as well. The pad's LB drive-by fires the same
+  (550 -> 536).
