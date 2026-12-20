@@ -203,6 +203,7 @@ namespace
         int keyCount;
         SDL_MouseButtonFlags mouse;
         bool wheelUp, wheelDown;
+        std::vector<Input> autoKeys; // inputs AUTOKEY holds ("key:<binding>")
 
         bool Pressed(const std::vector<Input>& inputs, const std::vector<const std::vector<Input>*>& except = {}) const
         {
@@ -212,6 +213,8 @@ namespace
                         return std::any_of(other->begin(), other->end(), [&](const Input& o) { return o.type == input.type && o.code == input.code; });
                     }))
                     continue;
+                if (std::any_of(autoKeys.begin(), autoKeys.end(), [&](const Input& held) { return held.type == input.type && held.code == input.code; }))
+                    return true;
                 switch (input.type)
                 {
                 case Input::Type::Key:
@@ -262,7 +265,8 @@ namespace
 
     // Testing aid: RELIBERTY_AUTOKEY=<start s>,<end s>,<action>[;...] holds an action (the names in
     // gta4_actions.inl, e.g. MoveUp, Sprint, Enter, or VehAim for Key_VehAim) between those times
-    // after gameplay start, as if its key were held.
+    // after gameplay start, as if its key were held; "key:<keys>" (e.g. key:Keypad 8, key:Mouse2)
+    // holds keys or buttons instead, through the bindings.
     struct AutoKey { float start, end; std::string action; };
 
     const std::vector<AutoKey>& AutoKeys()
@@ -275,7 +279,7 @@ namespace
                 float start, end;
                 char name[64];
                 int consumed = 0;
-                while (sscanf(value, "%f,%f,%63[A-Za-z0-9]%n", &start, &end, name, &consumed) == 3)
+                while (sscanf(value, "%f,%f,%63[^;]%n", &start, &end, name, &consumed) == 3)
                 {
                     keys.push_back({ start, end, name });
                     value += consumed;
@@ -380,6 +384,11 @@ void GTA4_InjectControls(PPCRegister& r31)
     input.keyCount = keyCount;
     input.wheelUp = s_wheelUp.Step(s_pendingUp);
     input.wheelDown = s_wheelDown.Step(s_pendingDown);
+    if (autoKeySeconds >= 0.0f)
+        for (const AutoKey& key : AutoKeys())
+            if (key.action.rfind("key:", 0) == 0 && autoKeySeconds >= key.start && autoKeySeconds < key.end)
+                for (const Input& held : Parse(key.action.substr(4)))
+                    input.autoKeys.push_back(held);
 
     const bool menu = GTA4Controls::IsPauseMenuActive();
     const Bindings& bindings = GetBindings();
