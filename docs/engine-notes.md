@@ -2477,3 +2477,36 @@ changes: the spray shows in 16 of 16 screenshots and the dark patches next to th
 (13 of 16 dumps of the first particle draw have it, against 2-4 before), at 5-20 more framebuffer
 changes per frame. Other depth-tested draws after depth-less ones were exposed the same way; the
 fading distant lamps are probably among them (not checked separately). `RELIBERTY_XENOS_KEEP_FRAMEBUFFER=1` restores the old rule for A/B.
+
+## Sun shadows after a live resolution switch (2026-12-19)
+
+User report: starting at 4K, switching to 720p and back to 4K sometimes left the sun shadows
+malformed and misplaced, most visible while driving, until the next switch.
+
+- **Repro** (HTPC, headless, `road-corner`, 3x): `resolution_scale` 1 and then 3 while the world is
+  drawn breaks every run; the same switch during the loading screen never does (the first sun
+  shadow pass then already runs at the final scale). The sun map's R32F resolve texture was
+  3840x3840 (the scene's 3x) instead of 2560x2560 (the map's 2x).
+- **Cause:** the switch drops every surface, and they are created again at first use. The game
+  clears the shadow map through a 640x640 4x MSAA view; that clear reaches the 1280x1280 surface
+  only through its twin (`EmulateClear`), and the twin was only looked up at the clear. In the first
+  frame after a switch in gameplay the shadow pass is the first thing drawn, so the 1280 depth
+  surface did not exist yet: no twin clear, so the pass never started (`SunShadowClear`), and its
+  depth and colour resolves read the 3x scene surface. Resolve textures are keyed by address, size
+  and format, not scale, so the map's textures stayed at 3x, and from the next frame on the 2x
+  stand-ins were resolved into them.
+- **Fix:** a pending twin clear keeps the keys of twins that do not exist yet and looks them up
+  when it is flushed (the next draw on the twin creates it first). Clears whose twin never appears
+  are dropped at the next resolve or swap, as before.
+- **Tree crowns.** After any switch, trees cast no sun shadow: the crown cards sample a 64x64
+  impostor the game renders and resolves once per tree and keeps using, and the switch had dropped
+  that resolve, so the cards sampled guest memory. Colour resolves still mapped by address at a
+  switch are now kept at their old scale (`g_carriedResolves`) for fetches of the same size, and
+  released at the next resolve to that address. A resolve fetched under several addresses (tiled)
+  and depth resolves are made again every frame and are not kept.
+- **Checked** (HTPC, 3x): the shadow-map dump after 1x -> 3x in gameplay matches an unswitched run
+  except for small differences (0.4-0.5% of texels differ by more than 5%; 2.3% before the crown fix,
+  with the crown missing); six 1x/3x cycles on foot and four while driving (`TASK_CAR_DRIVE_WANDER`)
+  without misplaced shadows; a run left at 1x; no crash or validation messages.
+  `RELIBERTY_XENOS_SHADOW_MAP_SCALE=0` (no stand-ins) also hid the misplaced shadows, which is how
+  the stand-in path was found.
