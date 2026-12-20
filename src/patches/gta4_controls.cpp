@@ -76,6 +76,26 @@ namespace
     constexpr uint32_t kFrontendFirst = 64, kFrontendLast = 84;
     constexpr uint32_t kMenuOnlyFirst = 79, kMenuOnlyLast = 84;
     constexpr uint32_t kVehAttack = 38;
+    constexpr uint32_t kVehMoveFirst = 30, kVehMoveLast = 33; // steer, lean / pitch
+
+    // The player's ped (sub_822FDDA0(0): the player index at 0x82A2CFC8, the player infos at
+    // 0x82C51C10, the ped at +1384) drives a vehicle (sub_82236588: ped+568 bit 0x20000000, the
+    // vehicle at ped+2656, its driver at vehicle+3904).
+    bool PlayerDriving()
+    {
+        auto load = [](uint32_t address) { return ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(address))); };
+        const uint32_t player = load(0x82A2CFC8);
+        if (player >= 32)
+            return false;
+        const uint32_t info = load(0x82C51C10 + player * 4);
+        if (info == 0)
+            return false;
+        const uint32_t ped = load(info + 1384);
+        if (ped == 0 || (load(ped + 568) & 0x20000000) == 0)
+            return false;
+        const uint32_t vehicle = load(ped + 2656);
+        return vehicle != 0 && load(vehicle + 3904) == ped;
+    }
 
     // The script pad's button (PAD_BUTTON number) each menu action presses for the scripts.
     constexpr std::pair<uint32_t, uint32_t> kScriptButtons[] =
@@ -184,10 +204,14 @@ namespace
         SDL_MouseButtonFlags mouse;
         bool wheelUp, wheelDown;
 
-        bool Pressed(const std::vector<Input>& inputs) const
+        bool Pressed(const std::vector<Input>& inputs, const std::vector<const std::vector<Input>*>& except = {}) const
         {
             for (const Input& input : inputs)
             {
+                if (std::any_of(except.begin(), except.end(), [&](const std::vector<Input>* other) {
+                        return std::any_of(other->begin(), other->end(), [&](const Input& o) { return o.type == input.type && o.code == input.code; });
+                    }))
+                    continue;
                 switch (input.type)
                 {
                 case Input::Type::Key:
@@ -364,6 +388,16 @@ void GTA4_InjectControls(PPCRegister& r31)
     uint16_t padButtons = 0;
     uint32_t scriptButtons = 0;
 
+    // While driving, the keys of the vehicle's steering and lean / pitch (Keypad 8 by default) don't
+    // also press the phone and menu arrows (Keypad 8 is also Up): flying forward would take out the
+    // phone. A key held that way stays off until released, so leaving the vehicle doesn't press it.
+    std::vector<const std::vector<Input>*> vehicleMoves;
+    if (!menu && PlayerDriving())
+        for (size_t i = 0; i < std::size(kActions); i++)
+            if (kActions[i].index >= kVehMoveFirst && kActions[i].index <= kVehMoveLast)
+                vehicleMoves.push_back(&bindings.actions[i]);
+    static bool s_vehicleHeld[std::size(kActions)] = {};
+
     for (size_t i = 0; i < std::size(kActions); i++)
     {
         const Action& action = kActions[i];
@@ -372,7 +406,21 @@ void GTA4_InjectControls(PPCRegister& r31)
             continue;
         if (!menu && action.index >= kMenuOnlyFirst && action.index <= kMenuOnlyLast)
             continue;
-        if (!input.Pressed(bindings.actions[i]) && !(autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds)))
+        const bool dpad = action.index == kPhoneTakeOut || action.index == kPhonePutAway || (action.index >= 64 && action.index <= 67);
+        bool pressed = input.Pressed(bindings.actions[i]);
+        if (dpad)
+        {
+            if (!pressed)
+                s_vehicleHeld[i] = false;
+            else if (!vehicleMoves.empty())
+            {
+                pressed = input.Pressed(bindings.actions[i], vehicleMoves);
+                s_vehicleHeld[i] = s_vehicleHeld[i] || !pressed;
+            }
+            else if (s_vehicleHeld[i])
+                pressed = false;
+        }
+        if (!pressed && !(autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds)))
             continue;
 
         for (const auto& [index, button] : kScriptButtons)
@@ -518,9 +566,14 @@ PPC_FUNC(sub_82442D38)
 extern "C" PPC_FUNC(__imp__sub_8212C320);
 PPC_FUNC(sub_8212C320)
 {
-    ctx.r3.u32 = 0;
-    sub_822FDDA0(ctx, base);
-    VehAimHold hold(ctx, base, ctx.r3.u32);
+    uint32_t ped = 0;
+    if (g_vehAim)
+    {
+        ctx.r3.u32 = 0;
+        sub_822FDDA0(ctx, base);
+        ped = ctx.r3.u32;
+    }
+    VehAimHold hold(ctx, base, ped);
     __imp__sub_8212C320(ctx, base);
     hold.Release();
 }
