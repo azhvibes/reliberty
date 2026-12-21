@@ -726,6 +726,61 @@ void Config::CreateCallbacks()
     };
 }
 
+namespace
+{
+    // A binding's keys as compared for migration: split at commas, spaces trimmed, case ignored.
+    std::vector<std::string> BindingTokens(const std::string& binding)
+    {
+        std::vector<std::string> tokens;
+        std::stringstream stream(binding);
+        for (std::string token; std::getline(stream, token, ',');)
+        {
+            const size_t first = token.find_first_not_of(' '), last = token.find_last_not_of(' ');
+            if (first == std::string::npos)
+                continue;
+            token = token.substr(first, last - first + 1);
+            std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            tokens.push_back(std::move(token));
+        }
+        return tokens;
+    }
+
+    // The configuration is saved with every binding, so a changed default only reaches new
+    // configurations. Bindings still on their old default get the new one, once per version
+    // (KeyboardMouse.BindingsVersion); bindings the player changed stay.
+    void MigrateBindings()
+    {
+        struct Change { ConfigDef<std::string>* def; const char* before; };
+        // 1: issue #10 (after v0.9.0): the arrows and keypad act as the d-pad (weapons, radio, phone,
+        // menus), both vehicle fire bindings are the left button (the right one is Key_VehAim).
+        static const Change kVersion1[] =
+        {
+            { &Config::Key_NextWeapon, "WheelDown" },
+            { &Config::Key_PrevWeapon, "WheelUp" },
+            { &Config::Key_PhoneTakeOut, "Up" },
+            { &Config::Key_PhonePutAway, "Down" },
+            { &Config::Key_VehAttack2, "Mouse2" },
+            { &Config::Key_VehNextRadio, "WheelDown,Period" },
+            { &Config::Key_VehPrevRadio, "WheelUp,Comma" },
+            { &Config::Key_MenuDown, "Down" },
+            { &Config::Key_MenuUp, "Up" },
+            { &Config::Key_MenuLeft, "Left" },
+            { &Config::Key_MenuRight, "Right" },
+        };
+
+        if (Config::BindingsVersion.Value >= 1)
+            return;
+        for (const Change& change : kVersion1)
+        {
+            if (BindingTokens(change.def->Value) != BindingTokens(change.before))
+                continue;
+            LOGF_UTILITY("[KeyboardMouse] {}: \"{}\" -> \"{}\" (new default)", change.def->Name, change.def->Value, change.def->DefaultValue);
+            change.def->Value = change.def->DefaultValue;
+        }
+        Config::BindingsVersion.Value = 1;
+    }
+}
+
 void Config::Load()
 {
     if (!s_isCallbacksCreated)
@@ -763,6 +818,8 @@ void Config::Load()
     {
         LOGFN_ERROR("Failed to parse configuration: {}", err.what());
     }
+
+    MigrateBindings();
 }
 
 void Config::Save()

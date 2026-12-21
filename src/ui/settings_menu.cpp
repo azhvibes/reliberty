@@ -296,10 +296,17 @@ namespace
     const Binding kBindings[] =
     {
         { -1, "Walk", &Config::Key_Walk },
+        { -2, "VehAim", &Config::Key_VehAim },
 #define GTA4_ACTION(index, name, kind, binding) { index, #name, &Config::Key_##name },
 #include <patches/gta4_actions.inl>
 #undef GTA4_ACTION
     };
+
+    // The bindings that aren't game actions go with these: Walk (-1) on foot, VehAim (-2) in a vehicle.
+    int GroupIndex(const Binding& binding)
+    {
+        return binding.index == -1 ? 1 : binding.index == -2 ? 38 : binding.index;
+    }
 
     struct Group { const char* name; const char* prefix; bool (*contains)(int index); };
     const Group kGroups[] =
@@ -323,8 +330,8 @@ namespace
         { "VehMoveLeft", "Steer left" }, { "VehMoveRight", "Steer right" }, { "VehMoveUp", "Lean forward" },
         { "VehMoveDown", "Lean back" }, { "VehGunLeft", "Drive-by aim left" }, { "VehGunRight", "Drive-by aim right" },
         { "VehGunUp", "Drive-by aim up" }, { "VehGunDown", "Drive-by aim down" }, { "VehAttack", "Fire" },
-        { "VehAttack2", "Fire (second)" }, { "VehBrake", "Brake / reverse" }, { "VehHeadlight", "Headlights" },
-        { "VehExit", "Exit vehicle" }, { "VehHandbrakeAlt", "Handbrake (second)" },
+        { "VehAttack2", "Fire (second)" }, { "VehAim", "Aim without firing" }, { "VehBrake", "Brake / reverse" },
+        { "VehHeadlight", "Headlights" }, { "VehExit", "Exit vehicle" }, { "VehHandbrakeAlt", "Handbrake (second)" },
         { "VehNextRadio", "Next radio station" }, { "VehPrevRadio", "Previous radio station" },
         { "MeleeAttack2", "Attack 2" }, { "MeleeBlock", "Block / dodge" },
         { "MenuDown", "Down (menus, phone)" }, { "MenuUp", "Up (menus, phone)" }, { "MenuLeft", "Left (menus, phone)" },
@@ -367,7 +374,7 @@ namespace
     // "Look behind (On foot)".
     std::string ActionText(const Binding& binding)
     {
-        const int index = binding.index < 0 ? 1 : binding.index; // Walk goes with the on-foot actions
+        const int index = GroupIndex(binding);
         for (const Group& group : kGroups)
             if (group.contains(index))
                 return fmt::format("{} ({})", DisplayName(binding.name, group.prefix), group.name);
@@ -464,8 +471,8 @@ namespace
             return kOnFoot | kInVehicle | kPaused;  // menu arrows, accept, cancel: also the phone
         if (index == 21 || index == 22)
             return kOnFoot | kInVehicle;            // the phone
-        if (index >= 30 && index <= 58)
-            return kInVehicle;
+        if ((index >= 30 && index <= 58) || index == -2)
+            return kInVehicle;                      // vehicle, VehAim (-2)
         return kOnFoot;                             // Walk (-1), on foot, melee
     }
 
@@ -659,8 +666,7 @@ namespace
                 ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, 1.0f);
             for (const Binding& binding : kBindings)
             {
-                const int index = binding.index < 0 ? 1 : binding.index; // Walk goes with the on-foot actions
-                if (!group.contains(index))
+                if (!group.contains(GroupIndex(binding)))
                     continue;
                 ImGui::PushID(binding.name);
                 ImGui::TableNextRow();
