@@ -29,10 +29,12 @@ git switch -c fix/<n>-<short-slug> origin/main    # feat/<n>-... for features
 ## While working
 
 - Commit as often as useful on your branch and push it (`git push -u origin <branch>`).
-- Open the PR early and keep pushing to it, with `Closes #<n>` in its description:
+- Open the PR early and keep pushing to it, with `Refs #<n>` in its description. Don't use
+  `Closes`, `Fixes` or `Resolves #<n>` in PRs or commits: merging must not close the issue, the
+  maintainer closes issues.
 
   ```sh
-  gh pr create --base main --title "<title>" --body "Closes #<n>
+  gh pr create --base main --title "<title>" --body "Refs #<n>
 
   <what and why>"
   ```
