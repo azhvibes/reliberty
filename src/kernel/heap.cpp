@@ -3,6 +3,7 @@
 #include "memory.h"
 #include "function.h"
 #include "xdm.h"
+#include <game_info.h>
 #include <cpu/ppc_context.h>
 
 // Guest memory layout:
@@ -95,8 +96,8 @@ void* Heap::AllocPhysical(size_t size, size_t alignment)
         physicalUsed[start] = { start, blockSize };
         physicalRequested[start] = uint32_t(size);
         uint32_t caller = g_ppcContext ? uint32_t(g_ppcContext->lr) : 0;
-        // The XDK physical alloc wrapper (sub_829A2150, 96-byte frame): attribute to its caller instead.
-        if (caller == 0x829A21AC)
+        // The XDK physical alloc wrapper (96-byte frame): attribute to its caller instead.
+        if (caller == g_game.physicalAllocReturn)
             caller = ByteSwap(*reinterpret_cast<const uint32_t*>(g_memory.base + uint32_t(g_ppcContext->r1.u32 + 96 - 8)));
         physicalCaller[start] = caller;
         physicalInUse += blockSize;
@@ -301,17 +302,3 @@ uint32_t XVirtualFree(uint32_t lpAddress, unsigned int dwSize, unsigned int dwFr
 
     return TRUE;
 }
-
-GUEST_FUNCTION_HOOK(sub_82915668, XVirtualAlloc);
-GUEST_FUNCTION_HOOK(sub_829156B8, XVirtualFree);
-
-GUEST_FUNCTION_STUB(sub_82535588); // HeapCreate // replaced
-// GUEST_FUNCTION_STUB(sub_82BD9250); // HeapDestroy
-
-GUEST_FUNCTION_HOOK(sub_82535B38, RtlAllocateHeap); // repalced
-GUEST_FUNCTION_HOOK(sub_82536420, RtlFreeHeap); // replaced
-GUEST_FUNCTION_HOOK(sub_82536708, RtlReAllocateHeap); // replaced
-GUEST_FUNCTION_HOOK(sub_82534DD0, RtlSizeHeap); // replaced
-
-GUEST_FUNCTION_HOOK(sub_82537E70, XAllocMem); // replaced
-GUEST_FUNCTION_HOOK(sub_82537F08, XFreeMem); // replaced

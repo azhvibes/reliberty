@@ -1,0 +1,10 @@
+# A game version reliberty supports; see gta4-us/game.toml. The disc is marked region-free; the
+# region is the one in the executable's own name (default_us.exe).
+game = "eflc"
+region = "us"
+title = "Grand Theft Auto: Episodes from Liberty City"
+xex_sha1 = "eb9d7c9477ab8f0e1ca21709511538553d1bcdbe"
+media_id = 0x06759F9C
+image_size = 0x1300000
+# Effects outside common.rpf (the episodes' post-processing and water).
+loose_shaders = "update/shaders/fxl_final"

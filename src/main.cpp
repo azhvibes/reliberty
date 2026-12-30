@@ -249,6 +249,7 @@ static void ResolveImports(const uint8_t* xex)
 
 // The loaded executable image in guest memory (the RPF key is read from it, kernel/imports.cpp).
 uint32_t g_executableImageBase = 0, g_executableImageSize = 0;
+uint32_t g_titleId = 0;
 
 uint32_t LdrLoadModule(const std::filesystem::path &path)
 {
@@ -277,6 +278,12 @@ uint32_t LdrLoadModule(const std::filesystem::path &path)
         LOGF_IMPL(Utility, "LdrLoadModule", "TLS: slots={} data=0x{:X} raw=0x{:08X}+0x{:X}",
             uint32_t(tls->slotCount), g_guestTlsDataSize, g_guestTlsRawAddress, g_guestTlsRawSize);
     }
+
+    // Execution ID: media ID, version, base version, title ID.
+    constexpr uint32_t kExecutionInfo = 0x00040006;
+    if (auto* execution = reinterpret_cast<const be<uint32_t>*>(getOptHeaderPtr(loadResult.data(), kExecutionInfo)))
+        g_titleId = execution[3];
+    LOGF_IMPL(Utility, "LdrLoadModule", "title {:08X}, image 0x{:08X}+0x{:X}", g_titleId, uint32_t(image.base), uint32_t(image.size));
 
     memcpy(g_memory.Translate(image.base), image.data.get(), image.size);
     g_executableImageBase = image.base;
@@ -475,9 +482,17 @@ int main(int argc, char *argv[])
 
     if (GetGameFilesPath().empty())
     {
-        std::string text = "Game files not found. reliberty needs your copy of GTA IV (Xbox 360): "
-            "the contents of the disc (default.xex, common.rpf, xbox360.rpf, audio.rpf, common/, xbox360/) "
-            "in one of these folders:\n";
+        std::string text = std::string("Game files not found. This is reliberty for ") + g_game.title + " (" + g_game.id +
+            "). It needs your copy of that game for the Xbox 360: the contents of the disc (default.xex, common.rpf, "
+            "xbox360.rpf, audio.rpf, common/, xbox360/)";
+        if (!GetGameFilesNotes().empty())
+        {
+            text += ".\n\nNot that game:\n";
+            for (const auto& note : GetGameFilesNotes())
+                text += "\n  " + note;
+            text += "\n\nPut the right files";
+        }
+        text += " in one of these folders:\n";
         for (const auto& path : GetGameFilesSearchPaths())
             text += "\n  " + path.string();
         text += "\n\nOr start with --gamefiles <folder>.";
@@ -485,7 +500,9 @@ int main(int argc, char *argv[])
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty", text.c_str(), nullptr);
         std::_Exit(1);
     }
-    LOGF_IMPL(Utility, "Main", "Game files: {}", GetGameFilesPath().string());
+    for (const auto& note : GetGameFilesNotes())
+        LOGF_IMPL(Utility, "Main", "Game files not used: {}", note);
+    LOGF_IMPL(Utility, "Main", "{} ({}). Game files: {}", g_game.title, g_game.id, GetGameFilesPath().string());
 
     const std::filesystem::path modulePath = GetGameFilesPath() / "default.xex";
     KiSystemStartup();

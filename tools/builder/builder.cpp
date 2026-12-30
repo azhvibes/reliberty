@@ -17,6 +17,7 @@
 #include <windows.h>
 #endif
 
+#include <kernel/xex_identity.h>
 #include <TinySHA1.hpp>
 #include <toml++/toml.hpp>
 
@@ -26,12 +27,20 @@ namespace Builder
 {
     namespace
     {
-        // The bundle's manifest.toml (tools/build/make_bundle.py). Paths are relative to the bundle.
+        // A game version the bundle was made for ([[game]], from recomp/config/<id>/game.toml).
+        struct SupportedGame : Game
+        {
+            std::string xexSha1;      // of default.xex
+            std::string looseShaders; // folder of effects outside common.rpf, if any
+        };
+
+        // The bundle's manifest.toml (tools/build/make_bundle.py). Paths are relative to the bundle;
+        // {game} in a path, the link command or the executable's name is the game's id.
         struct Manifest
         {
-            std::vector<std::string> supportedXex; // SHA-1 of the default.xex versions the bundle was made for
+            std::vector<SupportedGame> games;
             std::vector<std::string> compile;      // command template: {bundle} {gen} {source} {object}
-            std::vector<std::string> link;         // command template: {bundle} {objects} {output}
+            std::vector<std::string> link;         // command template: {bundle} {game} {objects} {output}
             std::string output;                    // the executable's name
             std::map<std::string, std::string> files; // xenon_recomp, xenos_recomp, xex_tool, tool_libraries,
                                                        // recomp_config, switch_tables, context_template,
@@ -76,10 +85,24 @@ namespace Builder
 
             Manifest manifest;
             const toml::table& constTable = table;
-            manifest.supportedXex = StringArray(constTable["game"]["xex_sha1"], "game.xex_sha1");
+            if (const toml::array* games = constTable["game"].as_array())
+            {
+                for (const auto& node : *games)
+                {
+                    const toml::table* entry = node.as_table();
+                    if (entry == nullptr)
+                        continue;
+                    const auto text = [&](const char* key) { return (*entry)[key].value_or(std::string()); };
+                    manifest.games.push_back({ { text("id"), text("title"), text("region") }, text("xex_sha1"), text("loose_shaders") });
+                    if (manifest.games.back().id.empty() || manifest.games.back().xexSha1.empty())
+                        Fail("manifest.toml: a [[game]] without id or xex_sha1");
+                }
+            }
+            if (manifest.games.empty())
+                Fail("manifest.toml: no [[game]]");
             manifest.compile = StringArray(constTable["compile"]["command"], "compile.command");
             manifest.link = StringArray(constTable["link"]["command"], "link.command");
-            manifest.output = constTable["link"]["output"].value_or(std::string("reliberty"));
+            manifest.output = constTable["link"]["output"].value_or(std::string("reliberty-{game}"));
             if (const toml::table* files = constTable["files"].as_table())
             {
                 for (const auto& [key, value] : *files)
@@ -203,52 +226,146 @@ namespace Builder
 #endif
         }
 
-        // The checks of CheckGameFiles(); Fail()s with what is wrong.
-        void CheckGame(const Manifest& manifest, const fs::path& gameFiles, bool anyVersion)
+        // Links the folder `target` to `source`; what is wrong, if it cannot. A relative source is
+        // relative to the link's folder.
+        std::string LinkFolder(const fs::path& source, const fs::path& target, const fs::path& log)
+        {
+            std::error_code ec;
+            fs::create_directory_symlink(source, target, ec);
+#ifdef _WIN32
+            // A symbolic link needs developer mode or administrator rights; a directory junction
+            // needs neither (local drives only, and an absolute path).
+            if (ec)
+            {
+                const fs::path absolute = source.is_absolute() ? source : target.parent_path() / source;
+                fs::remove(log);
+                if (RunProcess({ "cmd.exe", "/d", "/c", "mklink", "/J", target.string(), absolute.string() }, log) == 0)
+                    ec.clear();
+            }
+#endif
+            return ec ? ec.message() : std::string();
+        }
+
+        std::string SupportedGames(const Manifest& manifest)
+        {
+            std::string text;
+            for (const auto& game : manifest.games)
+                text += "\n  " + game.title + " (" + game.id + ")";
+            return text;
+        }
+
+        std::string RegionName(uint32_t regions)
+        {
+            if (regions == 0xFFFFFFFF)
+                return "region-free";
+            std::string text;
+            const std::pair<uint32_t, const char*> names[] = { { 0x000000FF, "North America" }, { 0x0000FF00, "Japan and Asia" }, { 0x00FF0000, "Europe" } };
+            for (const auto& [mask, name] : names)
+            {
+                if (regions & mask)
+                    text += (text.empty() ? "" : ", ") + std::string(name);
+            }
+            return text.empty() ? "unknown region" : text;
+        }
+
+        // The supported game in a folder; Fail()s with what is wrong.
+        const SupportedGame& Identify(const Manifest& manifest, const fs::path& gameFiles, bool anyVersion)
         {
             const fs::path xex = gameFiles / "default.xex";
             if (!fs::exists(xex) || !fs::exists(gameFiles / "common.rpf"))
                 Fail("default.xex and common.rpf are not in " + gameFiles.string() +
                     ". Choose the folder with the contents of the game disc (see gamefiles/README.md).");
             const std::string sha1 = Sha1Hex(xex);
-            const auto& supported = manifest.supportedXex;
-            if (std::find(supported.begin(), supported.end(), sha1) == supported.end() && !anyVersion)
-                Fail("This default.xex (SHA-1 " + sha1 + ") is not a version this build supports. reliberty needs "
-                    "Grand Theft Auto IV for Xbox 360 as on the disc, without title updates.");
+            const auto complete = [&](const SupportedGame& game) { return game.looseShaders.empty() || fs::is_directory(gameFiles / game.looseShaders); };
+            for (const auto& game : manifest.games)
+            {
+                if (game.xexSha1 != sha1)
+                    continue;
+                if (!complete(game))
+                    Fail("The files of " + game.title + " in " + gameFiles.string() + " are incomplete: " + game.looseShaders + " is missing.");
+                return game;
+            }
+
+            const auto identity = XexIdentity::Read(xex);
+            constexpr uint32_t kTitleId = 0x545407F2; // GTA IV and Episodes from Liberty City alike
+            if (!identity || identity->titleId != kTitleId)
+                Fail("The default.xex in " + gameFiles.string() + " is not Grand Theft Auto IV or Episodes from Liberty City "
+                    "for Xbox 360. Supported:" + SupportedGames(manifest));
+            if (anyVersion)
+            {
+                // The one whose extra effects are there (the episodes'), else the one that needs none.
+                for (const bool loose : { true, false })
+                {
+                    for (const auto& game : manifest.games)
+                    {
+                        if (game.looseShaders.empty() != loose && complete(game))
+                            return game;
+                    }
+                }
+            }
+            char media[9];
+            snprintf(media, sizeof(media), "%08X", identity->mediaId);
+            Fail("The game in " + gameFiles.string() + " is a version that is not supported: " + RegionName(identity->regions) + ", media ID " +
+                media + ", SHA-1 of default.xex " + sha1 + ". Supported, as on the disc and without title updates:" + SupportedGames(manifest));
         }
 
         class Run
         {
         public:
-            Run(const Options& options, const ProgressCallback& progress)
-                : m_options(options), m_progress(progress)
+            Run(const Options& options, const ProgressCallback& progress, Result& result)
+                : m_options(options), m_progress(progress), m_result(result)
             {
             }
 
             void Execute()
             {
                 m_bundle = fs::absolute(m_options.bundle);
-                m_gameFiles = fs::absolute(m_options.gameFiles);
                 m_output = fs::absolute(m_options.output);
-                m_work = m_output / ".reliberty-build";
                 m_manifest = LoadManifest(m_bundle);
                 m_manifestPath = m_bundle / "manifest.toml";
 
+                // Everything that can be wrong with the game files, before anything is built.
                 Report(Step::CheckGameFiles, "Checking game files");
-                m_xex = m_gameFiles / "default.xex";
-                m_rpf = m_gameFiles / "common.rpf";
-                CheckGame(m_manifest, m_gameFiles, m_options.anyGameVersion);
-                fs::create_directories(m_work / "logs");
-                ExtractShaders();
-                RecompileCode();
-                RecompileShaders();
-                Compile();
-                Link();
-                PlaceGameFiles();
+                std::vector<std::pair<const SupportedGame*, fs::path>> games;
+                for (const auto& folder : m_options.gameFiles)
+                {
+                    const fs::path path = fs::absolute(folder);
+                    const SupportedGame& game = Identify(m_manifest, path, m_options.anyGameVersion);
+                    for (const auto& [other, otherPath] : games)
+                    {
+                        if (other->id == game.id)
+                            Fail(otherPath.string() + " and " + path.string() + " are the same game, " + game.title + " (" + game.id + ").");
+                    }
+                    CheckPlace(game, path);
+                    games.emplace_back(&game, path);
+                }
+                if (games.empty())
+                    Fail("No game files.");
+
+                const fs::path work = m_output / ".reliberty-build";
+                RemoveOldWork(work);
+                m_count = games.size();
+                for (m_index = 0; m_index < m_count; m_index++)
+                {
+                    m_game = games[m_index].first;
+                    m_gameFiles = games[m_index].second;
+                    m_work = work / m_game->id;
+                    m_xex = m_gameFiles / "default.xex";
+                    m_rpf = m_gameFiles / "common.rpf";
+                    fs::create_directories(m_work / "logs");
+                    ExtractShaders();
+                    RecompileCode();
+                    RecompileShaders();
+                    Compile();
+                    Link();
+                    PlaceGameFiles();
+                    m_result.games.push_back(*m_game);
+                }
+                m_index = m_count - 1;
                 if (!m_options.keepWork)
                 {
                     Report(Step::CleanUp, "Cleaning up");
-                    fs::remove_all(m_work);
+                    fs::remove_all(work);
                 }
                 Report(Step::Done, "Done");
             }
@@ -258,7 +375,12 @@ namespace Builder
             {
                 CheckCancel();
                 if (m_progress)
-                    m_progress(Progress{ id, step, detail, done, total });
+                    m_progress(MakeProgress(id, step, detail, done, total));
+            }
+
+            Progress MakeProgress(Step id, const std::string& step, const std::string& detail, size_t done, size_t total) const
+            {
+                return { id, m_game != nullptr ? Game(*m_game) : Game(), m_index, m_count, step, detail, done, total };
             }
 
             bool Cancelled() const
@@ -274,7 +396,7 @@ namespace Builder
 
             fs::path BundleFile(const std::string& key) const
             {
-                return m_bundle / m_manifest.files.at(key);
+                return m_bundle / Expand({ m_manifest.files.at(key) }, { { "game", m_game->id } }).front();
             }
 
             Environment ToolEnvironment() const
@@ -314,17 +436,28 @@ namespace Builder
                     Fail(name + " failed (exit code " + std::to_string(code) + "). The end of " + log.string() + ":\n" + Tail(log));
             }
 
+            // Versions with one game had its generated code and objects in the work folder itself.
+            // Only their names: a work folder is the builder's own, but nothing else is touched.
+            void RemoveOldWork(const fs::path& work)
+            {
+                for (const char* name : { "gen", "obj", "shaders", "logs", "shaders.stamp", "ppc.stamp" })
+                    fs::remove_all(work / name);
+            }
+
             void ExtractShaders()
             {
                 const fs::path shaders = m_work / "shaders";
                 const fs::path stamp = m_work / "shaders.stamp";
-                if (!Stale(stamp, { m_xex, m_rpf, m_manifestPath }))
+                const fs::path loose = m_game->looseShaders.empty() ? m_xex : m_gameFiles / m_game->looseShaders;
+                if (!Stale(stamp, { m_xex, m_rpf, loose, m_manifestPath }))
                     return;
                 Report(Step::ExtractShaders, "Extracting shaders");
                 fs::remove_all(shaders);
                 const std::string xexTool = BundleFile("xex_tool").string();
                 RunTool("xex_tool-rpf", { xexTool, "rpf-shaders", m_xex.string(), m_rpf.string(), shaders.string() });
                 RunTool("xex_tool-xex", { xexTool, "shaders", m_xex.string(), (shaders / "xex").string() });
+                if (!m_game->looseShaders.empty())
+                    RunTool("xex_tool-dir", { xexTool, "dir-shaders", loose.string(), (shaders / "loose").string() });
                 Touch(stamp);
             }
 
@@ -404,7 +537,7 @@ namespace Builder
                 std::atomic<size_t> next = 0, done = 0;
                 std::mutex mutex;
                 std::string error;
-                auto worker = [&]()
+                auto compile = [&]()
                 {
                     for (size_t index = next++; index < total; index = next++)
                     {
@@ -437,7 +570,22 @@ namespace Builder
                         }
                         std::lock_guard lock(mutex);
                         if (m_progress)
-                            m_progress(Progress{ Step::Compile, "Compiling", source.filename().string(), ++done, total });
+                            m_progress(MakeProgress(Step::Compile, "Compiling", source.filename().string(), ++done, total));
+                    }
+                };
+
+                // An exception that leaves a thread ends the program: an unwritable or missing file is a failed build.
+                auto worker = [&]()
+                {
+                    try
+                    {
+                        compile();
+                    }
+                    catch (const fs::filesystem_error& exception)
+                    {
+                        std::lock_guard lock(mutex);
+                        if (error.empty())
+                            error = exception.what();
                     }
                 };
 
@@ -456,59 +604,91 @@ namespace Builder
             void Link()
             {
                 Report(Step::Link, "Linking");
-                const fs::path linked = m_work / m_manifest.output;
+                const std::string name = Expand({ m_manifest.output }, { { "game", m_game->id } }).front();
+                const fs::path linked = m_work / name;
                 fs::remove(linked);
-                const auto argv = Expand(m_manifest.link, { { "bundle", m_bundle.string() }, { "output", linked.string() } }, m_objects);
+                const auto argv = Expand(m_manifest.link, { { "bundle", m_bundle.string() }, { "game", m_game->id }, { "output", linked.string() } }, m_objects);
                 RunTool("link", argv);
                 fs::create_directories(m_output);
-                fs::rename(linked, m_output / m_manifest.output);
+                fs::rename(linked, m_output / name);
+            }
+
+            fs::path GameFilesFolder(const Game& game) const { return m_output / ("gamefiles-" + game.id); }
+
+            // Whether `folder` holds the same default.xex as `gameFiles`.
+            static bool HoldsGame(const fs::path& folder, const fs::path& gameFiles)
+            {
+                std::error_code ec;
+                const auto size = fs::file_size(folder / "default.xex", ec);
+                return !ec && size == fs::file_size(gameFiles / "default.xex", ec) && Sha1Hex(folder / "default.xex") == Sha1Hex(gameFiles / "default.xex");
+            }
+
+            // A folder of something else where the game files go: said before the build, not after it.
+            void CheckPlace(const Game& game, const fs::path& gameFiles) const
+            {
+                const fs::path target = GameFilesFolder(game);
+                std::error_code ec;
+                if (m_options.gameFilesMode == GameFilesMode::None || IsLink(target) || !fs::exists(target, ec) || fs::is_empty(target, ec))
+                    return;
+                if (!HoldsGame(target, gameFiles))
+                    Fail(target.string() + " is in the way: it does not hold " + game.title + ". Move it, or choose another folder to install to.");
+            }
+
+            // Installs from before there were several games have their files in gamefiles. A real
+            // folder with this game gets the game's own name, and gamefiles becomes a link to it: the
+            // old executable and links to the folder keep working, and nothing is copied. Where links
+            // cannot be made everything stays as it was, and the game reads gamefiles
+            // (src/user/paths.cpp). Returns whether the files are in place under either name.
+            bool AdoptOldFolder(const fs::path& target)
+            {
+                const fs::path bare = m_output / "gamefiles";
+                std::error_code ec;
+                if (fs::exists(target, ec) || IsLink(target) || IsLink(bare) || !fs::is_directory(bare, ec) || !HoldsGame(bare, m_gameFiles))
+                    return false;
+                Report(Step::PlaceGameFiles, "Renaming gamefiles to " + target.filename().string());
+                fs::rename(bare, target, ec);
+                if (!ec && !LinkFolder(target.filename(), bare, m_work / "logs" / "junction.log").empty())
+                    fs::rename(target, bare);
+                return true;
             }
 
             void PlaceGameFiles()
             {
-                const fs::path target = m_output / "gamefiles";
                 if (m_options.gameFilesMode == GameFilesMode::None)
                     return;
-                // What a previous build left there is kept when it is what was asked for, and
-                // replaced when it is not: a link by a copy, a copy by a link, a link to other files.
+                const fs::path target = GameFilesFolder(*m_game);
+                const std::string name = target.filename().string();
                 std::error_code ec;
+                if (AdoptOldFolder(target) && !fs::exists(target, ec))
+                    return;
+
+                // What is there is kept when it is what was asked for. A link is replaced when it is
+                // not. A real folder with this game is never removed: it may be the player's only
+                // copy as well as one an earlier build made.
                 const bool link = IsLink(target);
                 const bool same = fs::equivalent(target, m_gameFiles, ec);
-                if (same && !link)
-                    return; // the game files are <output>/gamefiles themselves
-                if (link)
+                if (same && (!link || m_options.gameFilesMode == GameFilesMode::Link))
+                    return;
+                if (!link && fs::exists(target))
                 {
-                    if (same && m_options.gameFilesMode == GameFilesMode::Link)
+                    if (!fs::is_empty(target))
+                    {
+                        if (m_options.gameFilesMode == GameFilesMode::Link)
+                            m_result.notes.push_back(name + " has the game files of " + m_game->title + " already and was kept. "
+                                "To save the space, delete that folder and build again.");
                         return;
-                    RemoveLink(target);
-                }
-                else if (fs::exists(target))
-                {
-                    if (m_options.gameFilesMode == GameFilesMode::Copy)
-                        return; // a copy (gamefiles.partial is renamed only when complete)
-                    // Not a link and not the game files: a copy of them, made by an earlier build.
-                    Report(Step::PlaceGameFiles, "Removing the copied game files");
-                    fs::remove_all(target);
+                    }
+                    fs::remove(target);
                 }
 
                 if (m_options.gameFilesMode == GameFilesMode::Link)
                 {
                     Report(Step::PlaceGameFiles, "Linking game files");
-                    std::error_code linkError;
-                    fs::create_directory_symlink(m_gameFiles, target, linkError);
-#ifdef _WIN32
-                    // A symbolic link needs developer mode or administrator rights; a directory
-                    // junction needs neither (local drives only).
-                    if (linkError)
-                    {
-                        const fs::path log = m_work / "logs" / "junction.log";
-                        fs::remove(log);
-                        if (RunProcess({ "cmd.exe", "/d", "/c", "mklink", "/J", target.string(), m_gameFiles.string() }, log) == 0)
-                            linkError.clear();
-                    }
-#endif
-                    if (linkError)
-                        Fail("Could not link " + target.string() + " to the game files (" + linkError.message() +
+                    if (link)
+                        RemoveLink(target);
+                    const std::string error = LinkFolder(m_gameFiles, target, m_work / "logs" / "junction.log");
+                    if (!error.empty())
+                        Fail("Could not link " + target.string() + " to the game files (" + error +
                             "). Copy them instead (--copy-game-files).");
                     return;
                 }
@@ -524,8 +704,9 @@ namespace Builder
                         total += entry.file_size();
                     }
                 }
-                const fs::path partial = m_output / "gamefiles.partial";
+                const fs::path partial = m_output / (name + ".partial");
                 fs::remove_all(partial);
+                fs::remove_all(m_output / "gamefiles.partial"); // an unfinished copy of an older version
                 std::vector<char> buffer(8 << 20);
                 uint64_t copied = 0;
                 for (const auto& file : files)
@@ -544,33 +725,83 @@ namespace Builder
                     if (!out)
                         Fail("Could not copy " + file.string() + " to " + (partial / relative).string() + " (disk full?).");
                 }
+                if (link)
+                    RemoveLink(target); // only now: the files may have been read through it
                 fs::rename(partial, target);
                 Report(Step::PlaceGameFiles, "Copying game files", {}, total >> 20, total >> 20);
             }
 
             const Options& m_options;
             const ProgressCallback& m_progress;
+            Result& m_result;
+            const SupportedGame* m_game = nullptr; // the one being built, m_index of m_count
+            size_t m_index = 0, m_count = 0;
             Manifest m_manifest;
             fs::path m_manifestPath, m_bundle, m_gameFiles, m_output, m_work, m_xex, m_rpf;
             std::vector<std::string> m_objects;
         };
     }
 
-    std::string CheckGameFiles(const fs::path& bundle, const fs::path& gameFiles)
+    Identified IdentifyGame(const fs::path& bundle, const fs::path& gameFiles)
     {
         try
         {
-            CheckGame(LoadManifest(bundle), gameFiles, false);
-            return {};
+            const Manifest manifest = LoadManifest(bundle);
+            return { Identify(manifest, gameFiles, false), {} };
         }
         catch (const BuildError& error)
         {
-            return error.message;
+            return { {}, error.message };
         }
         catch (const fs::filesystem_error& error)
         {
-            return error.what();
+            return { {}, error.what() };
         }
+    }
+
+    std::vector<std::string> InstalledGameFiles(const fs::path& bundle, const fs::path& output)
+    {
+        std::vector<std::string> ids;
+        try
+        {
+            const Manifest manifest = LoadManifest(bundle);
+            for (const auto& game : manifest.games)
+            {
+                const fs::path folder = output / ("gamefiles-" + game.id);
+                if (!IsLink(folder) && fs::exists(folder / "default.xex"))
+                    ids.push_back(game.id);
+            }
+            // An older version's folder (Run::AdoptOldFolder). The window asks every few seconds:
+            // the file is only read again when it has changed.
+            const fs::path bare = output / "gamefiles", xex = bare / "default.xex";
+            if (!IsLink(bare) && fs::exists(xex))
+            {
+                static std::mutex mutex;
+                static std::map<std::pair<std::string, fs::file_time_type>, std::string> known;
+                const std::pair key{ xex.string(), fs::last_write_time(xex) };
+                std::lock_guard lock(mutex);
+                if (known.find(key) == known.end())
+                    known[key] = IdentifyGame(bundle, bare).game.id;
+                if (!known[key].empty())
+                    ids.push_back(known[key]);
+            }
+        }
+        catch (const BuildError&)
+        {
+        }
+        catch (const fs::filesystem_error&)
+        {
+        }
+        return ids;
+    }
+
+    std::string ExecutableName(const std::string& id)
+    {
+#ifdef _WIN32
+        return "reliberty-" + id + ".exe";
+#else
+        return "reliberty-" + id;
+#endif
     }
 
     unsigned DefaultJobs()
@@ -583,20 +814,21 @@ namespace Builder
         return std::max(1u, std::min(processors > 1 ? processors - 1 : 1, byMemory));
     }
 
-    std::string Build(const Options& options, const ProgressCallback& progress)
+    Result Build(const Options& options, const ProgressCallback& progress)
     {
+        Result result;
         try
         {
-            Run(options, progress).Execute();
-            return {};
+            Run(options, progress, result).Execute();
         }
         catch (const BuildError& error)
         {
-            return error.message;
+            result.error = error.message;
         }
         catch (const fs::filesystem_error& error)
         {
-            return error.what();
+            result.error = error.what();
         }
+        return result;
     }
 }

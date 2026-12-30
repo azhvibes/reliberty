@@ -1,0 +1,23 @@
+# The game versions reliberty supports: one folder each in recomp/config, named <game>-<region>,
+# with a game.toml (recomp/config/gta4-us/game.toml describes it). Sets RELIBERTY_SUPPORTED_GAMES and,
+# for each id, RELIBERTY_<id>_<key> (game, region, title, media_id, image_size) and RELIBERTY_<id>_DIR.
+set(RELIBERTY_SUPPORTED_GAMES "")
+file(GLOB RELIBERTY_GAME_FILES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/recomp/config/*/game.toml")
+foreach(file IN LISTS RELIBERTY_GAME_FILES)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    cmake_path(GET file PARENT_PATH dir)
+    cmake_path(GET dir FILENAME id)
+    list(APPEND RELIBERTY_SUPPORTED_GAMES "${id}")
+    set(RELIBERTY_${id}_DIR "${dir}")
+    foreach(key game region title media_id image_size)
+        file(STRINGS "${file}" line REGEX "^${key} *=")
+        string(REGEX REPLACE "^[a-z_]+ *= *\"?([^\"]*)\"?$" "\\1" value "${line}")
+        if (value STREQUAL "")
+            message(FATAL_ERROR "${file}: ${key} is missing")
+        endif()
+        set(RELIBERTY_${id}_${key} "${value}")
+    endforeach()
+    if (NOT id STREQUAL "${RELIBERTY_${id}_game}-${RELIBERTY_${id}_region}")
+        message(FATAL_ERROR "${file}: the folder's name must be <game>-<region>")
+    endif()
+endforeach()

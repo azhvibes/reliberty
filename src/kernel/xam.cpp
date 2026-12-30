@@ -11,6 +11,7 @@
 #include <patches/gta4_controls.h>
 #include <user/game_menu_settings.h>
 #include <app.h>
+#include <game_info.h>
 #include <cpu/guest_thread.h>
 #include <ranges>
 #include <array>
@@ -25,7 +26,8 @@
 std::atomic<int64_t> g_gameplayStartNs{ 0 };
 extern std::atomic<bool> g_xenosCaptureActive; // gpu/xenos_bridge.inl
 std::atomic<bool> g_captureRequested{ false }; // set by the capture key (ui/game_window.cpp)
-std::atomic<bool> g_gameplayStartArmed{ false };
+// RELIBERTY_NEW_GAME=1 arms it from the start, for test runs that begin a new game without a save.
+std::atomic<bool> g_gameplayStartArmed{ Debug::Get("NEW_GAME") != nullptr };
 // Set while a SETUP file holds gameplay start (patches/gta4_script_commands.cpp): the pad reads idle.
 std::atomic<bool> g_gameplayHeld{ false };
 
@@ -343,23 +345,6 @@ uint32_t XamEnumerate(uint32_t hEnum, uint32_t dwFlags, void* pvBuffer, uint32_t
     return XamCompleteOverlapped(pOverlapped, ERROR_SUCCESS, count);
 }
 
-// Patch DLC enumeration format string to allow for whitespace
-PPC_FUNC_IMPL(__imp__sub_825B14B8);
-PPC_FUNC(sub_825B14B8) {
-    const char* _str = (const char*)g_memory.Translate(ctx.r3.u32);
-    uint32_t _1;
-    char _str_end[255];
-    sscanf(_str, "download:\\%08x\\%255[^\n\r]", &_1, _str_end);
-
-    XCONTENT_DATA _data;
-    _data.dwContentType = 2;
-    _data.DeviceID = _1;
-
-    memcpy(&_data.szFileName, &_str_end, strlen(_str_end) + 1);
-
-    XamContentCreateEx(0, "download", &_data, 3, 0, 0, 0, 0, 0);
-}
-
 // Save data packages live in <save path>/<package name>/, with the package's XCONTENT_DATA (display name)
 // in <package>/.xcontent, so they are found again by XamRegisterSaveContent after a restart.
 static std::filesystem::path SaveContentPath(const char* fileName)
@@ -547,7 +532,7 @@ extern "C" uint32_t* g_ppcFuncTraceCounts = [] () -> uint32_t*
     const char* value = Debug::Get("FUNC_TRACE");
     if (value == nullptr || strtoul(value, nullptr, 0) == 0)
         return nullptr;
-    return new uint32_t[PPC_CODE_SIZE / 4]();
+    return new uint32_t[g_game.codeSize / 4]();
 }();
 
 // RELIBERTY_FUNC_TRACE=1 traces Y; a hex button mask (e.g. 0x1000 for A) traces other buttons.
@@ -566,7 +551,7 @@ static void TraceButtonWindows(uint16_t buttons)
         return;
 
     using Clock = std::chrono::steady_clock;
-    constexpr size_t kSlots = PPC_CODE_SIZE / 4;
+    static const size_t kSlots = g_game.codeSize / 4;
     constexpr int kMaxWindows = 40;
 
     static std::mutex s_lock;
@@ -606,7 +591,7 @@ static void TraceButtonWindows(uint16_t buttons)
         {
             const uint32_t after = counts[i] - s_windowStart[i];
             if (after != 0)
-                fprintf(s_file, "%08X %u %u\n", uint32_t(PPC_CODE_BASE + i * 4), after, s_preDelta[i]);
+                fprintf(s_file, "%08X %u %u\n", uint32_t(g_game.codeBase + i * 4), after, s_preDelta[i]);
         }
         fprintf(s_file, "# end %d\n", s_windows);
         fflush(s_file);
@@ -625,35 +610,6 @@ static void TraceButtonWindows(uint16_t buttons)
         memcpy(s_previousSecond.data(), counts, kSlots * 4);
         s_previousTime = now;
     }
-}
-
-// Debug (RELIBERTY_XENOS_DEBUG): log the vertex declarations the XDK's vertex fetch patcher
-// (sub_829DA138) binds shaders to, once per declaration.
-PPC_FUNC_IMPL(__imp__sub_829DA138);
-PPC_FUNC(sub_829DA138)
-{
-    static const bool s_debug = Debug::Get("XENOS_DEBUG") != nullptr;
-    if (s_debug)
-    {
-        static std::mutex s_lock;
-        static std::unordered_set<uint32_t> s_seen;
-        std::lock_guard lock(s_lock);
-        const uint32_t decl = ctx.r5.u32;
-        if (decl != 0 && s_seen.size() < 200 && s_seen.insert(decl).second)
-        {
-            auto* base = static_cast<const uint8_t*>(g_memory.Translate(decl));
-            const uint32_t count = ByteSwap(*reinterpret_cast<const uint32_t*>(base + 24));
-            std::string text;
-            for (uint32_t i = 0; i < count && i < 16; i++)
-            {
-                const uint8_t* e = base + 52 + i * 12;
-                text += fmt::format(" [s{} o{} t{:08X} u{}.{}]", (e[0] << 8) | e[1], (e[2] << 8) | e[3],
-                    ByteSwap(*reinterpret_cast<const uint32_t*>(e + 4)), e[9], e[10]);
-            }
-            LOGF_IMPL(Utility, "Xenos", "vertex fetch patch: decl 0x{:08X} r3 0x{:08X} r4 0x{:08X} r6 0x{:08X} r7 {} elements{}", decl, ctx.r3.u32, ctx.r4.u32, ctx.r6.u32, ctx.r7.u32, text);
-        }
-    }
-    __imp__sub_829DA138(ctx, base);
 }
 
 void PumpSdlEventsForInput(); // kernel/imports.cpp
@@ -680,7 +636,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     if (const auto screens = RpfOverlay::MenuExitScreens())
     {
         static int32_t s_previous = -1;
-        const int32_t screen = int32_t(ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(RpfOverlay::kCurrentMenuScreenAddress))));
+        const int32_t screen = int32_t(ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(g_game.currentMenuScreen))));
         if (screen != s_previous)
         {
             if constexpr (Debug::kEnabled)
@@ -834,6 +790,45 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         if (ms > 20000 && ms < s_autoPressUntil * 1000ll && (ms % 1000) < 150)
             state->Gamepad.wButtons |= ms < 30000 ? XAMINPUT_GAMEPAD_START : XAMINPUT_GAMEPAD_A;
     }
+    // Testing aid: RELIBERTY_AUTOPAD=<start s>,<end s>,<button>[;...] holds a pad button (A, B, X, Y,
+    // START, BACK, LT, RT, UP, DOWN, LEFT, RIGHT) between two times counted from startup, for menus that
+    // come before gameplay (e.g. the episode selection: "9,9.2,RIGHT;10,10.2,A").
+    static const auto s_autoPad = [] {
+        struct Press { float start, end; uint32_t button; }; // LT / RT: bits above the pad's 16
+        std::vector<Press> presses;
+        static constexpr std::pair<const char*, uint32_t> kButtons[] = {
+            { "A", XAMINPUT_GAMEPAD_A }, { "B", XAMINPUT_GAMEPAD_B }, { "X", XAMINPUT_GAMEPAD_X }, { "Y", XAMINPUT_GAMEPAD_Y },
+            { "START", XAMINPUT_GAMEPAD_START }, { "BACK", XAMINPUT_GAMEPAD_BACK }, { "LT", 1u << 16 }, { "RT", 1u << 17 },
+            { "UP", XAMINPUT_GAMEPAD_DPAD_UP }, { "DOWN", XAMINPUT_GAMEPAD_DPAD_DOWN },
+            { "LEFT", XAMINPUT_GAMEPAD_DPAD_LEFT }, { "RIGHT", XAMINPUT_GAMEPAD_DPAD_RIGHT } };
+        const char* value = Debug::Get("AUTOPAD");
+        float start = 0, end = 0;
+        char name[16];
+        int consumed = 0;
+        while (value != nullptr && sscanf(value, "%f,%f,%15[A-Z]%n", &start, &end, name, &consumed) == 3)
+        {
+            for (const auto& [button, bit] : kButtons)
+                if (strcmp(button, name) == 0)
+                    presses.push_back({ start, end, bit });
+            value += consumed;
+            if (*value++ != ';')
+                break;
+        }
+        return presses;
+    }();
+    if (!s_autoPad.empty())
+    {
+        static const auto s_start = std::chrono::steady_clock::now();
+        const float t = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_start).count();
+        for (const auto& press : s_autoPad)
+            if (t >= press.start && t < press.end)
+            {
+                state->Gamepad.wButtons |= uint16_t(press.button);
+                if (press.button & (1u << 16)) state->Gamepad.bLeftTrigger = 255;
+                if (press.button & (1u << 17)) state->Gamepad.bRightTrigger = 255;
+            }
+    }
+
     // A SETUP file is running: no input until the replay starts after it (autopress would
     // otherwise open the pause menu).
     if (g_gameplayHeld.load(std::memory_order_relaxed))

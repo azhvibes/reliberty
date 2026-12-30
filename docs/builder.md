@@ -1,8 +1,9 @@
 # reliberty-builder
 
-Releases cannot contain the game: the binary includes code recompiled from the player's
+Releases cannot contain the games: the binaries include code recompiled from the player's
 `default.xex`. A release is instead an **engine bundle** with `reliberty-builder`, which builds the
-game on the player's machine from their own game files (issue #72). This page describes the
+games on the player's machine from their own game files (issue #72). One bundle builds every
+supported game ([building.md](building.md#supported-games)), any number of them into one folder. This page describes the
 pieces; the plan and its phases are in issue #72.
 
 ## Engine bundle
@@ -17,11 +18,12 @@ x64 presets; see "Windows" below for what differs there):
 ```
 reliberty-builder        the builder's window (issue #92)
 reliberty-builder-cli    the same builder on the command line
-manifest.toml            compile and link command templates, supported default.xex SHA-1s, file paths
-lib/                     libreliberty_engine.a and every archive the game links
-include/                 what the generated code includes: ppc/ppc_config.h, simde, shader_cache.h
-recomp/                  gta4.toml, gta4_switch_tables.toml, XenonRecomp's ppc_context.h template,
-                         XenosRecomp's shader_common.h
+manifest.toml            the supported games, compile and link command templates, file paths
+lib/                     libreliberty.a and every other archive the games share
+lib/<id>/                libreliberty_game.a, the engine's part for that game
+include/                 what the generated code includes: simde, shader_cache.h
+recomp/                  XenonRecomp's ppc_context.h template, XenosRecomp's shader_common.h
+recomp/<id>/             the game's recomp.toml, switch_tables.toml and ppc_config.h
 tools/                   XenonRecomp, XenosRecomp, xex_tool; lib/ dxcompiler for XenosRecomp
 toolchain/               clang and lld (llvm-mingw's Linux-hosted LLVM 23), their resource headers
 sysroot/                 the system headers and libraries compiling and linking read (Ubuntu 24.04)
@@ -35,10 +37,12 @@ How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
 
 - CMake with `RELIBERTY_ENGINE_BUNDLE=ON`: `reliberty_recomp` is a placeholder
   (`recomp/bundle_probe.cpp`) compiled with the flags the generated code gets, and the
-  `reliberty` executable is configured but never built.
+  `reliberty-<id>` executables are configured but never built.
 - `make_bundle.py` takes the placeholder's compile command (`compile_commands.json`) and the
   executable's link command (`ninja -t commands`) and replaces build-tree paths with
-  placeholders (`{bundle}`, `{gen}`, `{source}`, `{object}`, `{objects}`, `{output}`). Archives
+  placeholders (`{bundle}`, `{game}`, `{gen}`, `{source}`, `{object}`, `{objects}`, `{output}`).
+  There is one link template: a game that would link differently in anything but its own
+  library stops the script. Archives
   are copied into `lib/`; system libraries found by path become `-l<name>`. A path it does not
   know stops it, so a build change that the bundle would miss is noticed there.
 - The generated code is compiled without LTO; the engine keeps its (Thin)LTO, which the final
@@ -50,7 +54,7 @@ How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
   generated code's includes, the files lld opens (`--verbose`) when linking the engine, and GCC's
   `crt*.o` (clang finds GCC's installation, and with it the C++ headers, by them). Both command
   templates run `{bundle}/toolchain/bin/clang++ --sysroot={bundle}/sysroot`.
-- The engine is compiled against `recomp/config/ppc_config.h` (see building.md); the builder
+- The engine is compiled against `recomp/config/<id>/ppc_config.h` (see building.md); the builder
   refuses generated code whose `ppc_config.h` differs.
 
 ## Windows
@@ -69,7 +73,7 @@ cross-compiled on Linux like the game:
   the x86_64 mingw-w64 libraries, and of the mingw-w64 and libc++ headers those the generated
   code includes (`-M`). llvm-mingw is self-contained, so there is no `sysroot/`.
 - The builder starts tools with `CreateProcessW`. A command line past Windows' 32767-character
-  limit (the link) goes to clang as a response file next to its log. `gamefiles` in the output
+  limit (the link) goes to clang as a response file next to its log. `gamefiles-<id>` in the output
   is a symbolic link where Windows allows one (developer mode, or the builder run as
   administrator), else a directory junction. Windows does not let an elevated process follow a
   junction a normal user made ("untrusted mount point"), so a game started as administrator does
@@ -87,21 +91,23 @@ memory views) and a Vulkan driver.
 
 `reliberty-builder` (`tools/builder/gui/`) is what players start: SDL3 and Dear ImGui drawn with
 SDL_Renderer, so it needs no particular GPU support (Direct3D, OpenGL or software, whatever SDL
-finds). One screen holds the game folder and the install folder (label, path and Browse in one
-row each), Copy or Link for the game files, the compile threads (auto, or 1 to the processor
-threads) and Build. Under them one box lists the checks, each one line with the details on hover:
-a supported `default.xex` (checked as soon as the folder is chosen), free space against 3 GB plus
-the game files when they are copied, a warning when a `reliberty` executable is already there,
-and the processor, threads, memory and best Vulkan 1.2 GPU (no GPU is only a warning). The window
-opens as tall as that form (about 510 lines at 100%), so it fits 1280x720 handhelds. Building
-shows the steps, an overall bar, the compiled files (when there is room) and Cancel, which stops
+finds). One screen holds the list of games (title, region, size, folder, Remove) with a row to add
+more, the install folder, Copy or Link for the game files, the compile threads (auto, or 1 to the
+processor threads) and Build. Browse in the add row takes several folders at once; a path can also be
+typed, for systems without a folder dialog. An added folder is checked at once: a game that is not
+supported, or one that is in the list already, is not added, and a line says why. Under the form one
+box lists the checks, each one line with the details on hover: free space against 3 GB per game plus
+the game files that will be copied, the executables that will be replaced, an older version's
+`reliberty`, and the processor, threads, memory and best Vulkan 1.2 GPU (no GPU is only a warning).
+The window opens as tall as that form, so it fits 1280x720 handhelds. Building
+shows which game is being built, its steps, an overall bar, the compiled files (when there is room) and Cancel, which stops
 the running tools (a process group on Linux, a job object on Windows). The work folder stays
-after a cancel or a failure, so the next build continues where it stopped. The last screen has Play (starts the game detached
-and closes the builder), Open folder and the warning not to share the folder.
+after a cancel or a failure, so the next build continues where it stopped. The last screen has a Play button for
+each game (starts it detached and closes the builder), Open folder and the warning not to share the folder.
 
 - The form's values are kept in SDL's preference folder (`reliberty/builder/settings.ini` under
   `~/.local/share` or `%APPDATA%`); the install folder starts as `Games/reliberty` in the home
-  folder. `--game-files`, `--output`, `--copy-game-files` and `--bundle` fill the form in.
+  folder. The file has one `game_files=` line per game. `--game-files` (repeatable), `--output`, `--copy-game-files` and `--bundle` fill the form in.
 - The logo and icon are `docs/logo` rasterized at run time with nanosvg (`gui/nanosvg`, zlib
   license) at the display's scale; `svg_to_ico` makes the Windows exe's icon at build time. The
   font is imgui's Roboto Medium. Both are compiled in with `#embed`.
@@ -109,32 +115,62 @@ and closes the builder), Open folder and the warning not to share the folder.
   build SDL.
 - Tests: `--start` builds at once; `--screenshots <folder>` draws offscreen with the software
   renderer (no window, no display needed, also over SSH on Windows), saves a PNG on each screen and
-  every 5 s while building, and quits when the build ends. It neither reads nor saves the form.
+  every 5 s while building, and quits when the build ends. It neither reads nor saves the
+  form, unless `--settings <file>` names one to use.
 
 Compiles at a time: processors - 1, and no more than (memory - 1 GB) / 512 MB. A compile of the
 generated code peaks at ~320 MB (measured on every file of the x64 build), so the processors are
 the limit almost everywhere (a Raspberry Pi 5 with 8 GB: 3).
 
-## Building the game
+## Building the games
 
 ```
-reliberty-builder-cli --game-files <disc contents> --output <folder>
+reliberty-builder-cli --game-files <disc contents> [--game-files <another game>] --output <folder>
 ```
 
-Steps (`tools/builder/builder.cpp`; each tool's output goes to `.reliberty-build/logs/`):
+The output folder:
 
-1. Check `default.xex` and `common.rpf`, and the SHA-1 of `default.xex` against
-   `recomp/config/supported-xex.txt` (`--any-game-version` skips this).
-2. Shaders: `xex_tool rpf-shaders` and `xex_tool shaders`.
-3. Code: XenonRecomp with the bundle's `gta4.toml` (paths rewritten), then the ABI check.
+```
+reliberty-gta4-us    gamefiles-gta4-us/
+reliberty-eflc-us    gamefiles-eflc-us/
+```
+
+A game that is already there and not given is left as it is, so games can be added one by one.
+
+Steps (`tools/builder/builder.cpp`). Step 1 is done for all games before anything is built, the
+others for one game after another; each works in `.reliberty-build/<id>/`, with every tool's output
+in its `logs/`:
+
+1. Check `default.xex` and `common.rpf`, find the game by the SHA-1 of `default.xex` in the
+   manifest (`--any-game-version` takes the most similar one instead), and refuse the same game
+   twice.
+2. Shaders: `xex_tool rpf-shaders`, `xex_tool shaders` and, for EFLC, `xex_tool dir-shaders`.
+3. Code: XenonRecomp with the game's `recomp.toml` (paths rewritten), then the ABI check.
 4. Shaders: XenosRecomp to `shader_cache.cpp`.
 5. Compile the generated files in parallel (`--jobs`; default above), largest first.
-6. Link with the bundle's archives into `<output>/reliberty` (`reliberty.exe` on Windows).
-7. `<output>/gamefiles`: a link to the game files (default), a copy (`--copy-game-files`), or
-   nothing (`--no-game-files`).
+6. Link with the bundle's archives into `<output>/reliberty-<id>` (`.exe` on Windows).
+7. `<output>/gamefiles-<id>`: a link to the game files (default), a copy (`--copy-game-files`), or
+   nothing (`--no-game-files`). A real folder with the game there is kept, whatever was asked for:
+   it may be the player's only copy.
 
 Steps whose inputs have not changed are skipped when `.reliberty-build` is still there: kept with
-`--keep-work`, or left by a build that failed or was cancelled.
+`--keep-work`, or left by a build that failed or was cancelled. The work folders of all games go
+when the last one is done.
+
+## Updating an older install
+
+Up to v0.10.0 there was one game, `reliberty` with `gamefiles`. Building into such a folder:
+
+- `reliberty` (`reliberty.exe`) stays as it is. The new version is `reliberty-gta4-us`; shortcuts
+  have to be changed to it.
+- `gamefiles`, when it is a real folder with the game being built, is renamed to `gamefiles-<id>`,
+  and `gamefiles` becomes a link to it, so the old executable and links to the folder still work.
+  Nothing is copied. Where links cannot be made it is left alone, and the new version reads it under
+  its old name.
+- `gamefiles` that is a link already, or holds another game, is left alone.
+
+This happens after that game has been linked: a build that fails or is cancelled earlier changes
+nothing. Saves and settings are used as they are.
 
 ## Releases
 

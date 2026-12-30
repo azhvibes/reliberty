@@ -1,0 +1,15 @@
+#pragma once
+
+// Written by src/CMakeLists.txt from recomp/config/*/game.toml.
+
+#include <cstdint>
+
+struct KnownGame
+{
+    const char* id;
+    const char* title;
+    uint32_t mediaId;
+};
+
+inline constexpr KnownGame kKnownGames[] = {
+@RELIBERTY_KNOWN_GAMES@};

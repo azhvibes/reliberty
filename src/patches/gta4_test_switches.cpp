@@ -41,8 +41,8 @@ void TestSwitches::PerFrame()
     }
     if (!s_noTraffic && !s_live)
         return;
-    for (const uint32_t address : { 0x82A2FC30u, 0x82A30E74u })
+    for (const uint32_t address : { GuestAddress(0x82A2FC30), GuestAddress(0x82A30E74) })
         *reinterpret_cast<be<float>*>(g_memory.base + address) = 0.0f;
     if (s_parked)
-        *reinterpret_cast<be<float>*>(g_memory.base + 0x82A2FC34u) = 0.0f;
+        *reinterpret_cast<be<float>*>(g_memory.base + GuestAddress(0x82A2FC34)) = 0.0f;
 }

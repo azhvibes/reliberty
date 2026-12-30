@@ -25,6 +25,9 @@ timed from the start of gameplay and begin in Niko's apartment with the save in 
 REPLAY=walk-out2 test/desktop/run-headless.sh 22 build/corridor.ppm
 ```
 
+`GAME=eflc-us` runs Episodes from Liberty City instead of GTA IV (`GAME=gta4-us`, the default):
+its binary `reliberty-eflc-us`, its game files and its saves.
+
 Runs the build in a virtual KWin Wayland session (no window, no sound) in `build/run-x64/`, in
 portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.
 The build runs with `--skip-intro` (no legal screen and logos); `INTRO=1` keeps them.
@@ -75,7 +78,7 @@ RELIBERTY_DEVICE_ENV=/home/user/Projects/reliberty/session.env   # optional, see
 
 | Script | |
 |---|---|
-| `deploy.sh [preset]` | copy `build/<preset>/dist/reliberty` to the device (keeps `reliberty.prev`) |
+| `deploy.sh [preset]` | copy `build/<preset>/dist/reliberty-<game>` to the device (keeps `reliberty-<game>.prev`). `GAME=<id>` picks the game for every script here, default `gta4-us` |
 | `run.sh <seconds>` | start the game there (`REPLAY=` works), screenshot to `build/device-shot.ppm`, stop |
 | `faults.sh [seconds]` | GPU page faults the kernel logged in that time (Turnip/msm; read-only) |
 

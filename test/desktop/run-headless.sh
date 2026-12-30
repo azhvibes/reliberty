@@ -3,14 +3,16 @@
 # the desktop, no sound), takes a screenshot after <seconds> and stops.
 #
 # Usage: test/desktop/run-headless.sh <seconds> <screenshot.ppm> [ENV=VALUE ...]
-#   BIN=<binary>       default: build/linux-x64-dev/dist/reliberty. A Windows build (*.exe) runs
+#   GAME=<id>          gta4-us (default) or eflc-us
+#   BIN=<binary>       default: build/linux-x64-dev/dist/reliberty-$GAME. A Windows build (*.exe) runs
 #                      under Wine, in the same private session, with a prefix of its own
 #                      (build/run-x64/wine) and tools/wine/alias.c preloaded (docs/building.md)
 #   REPLAY=<name|file> input recording from test/replays (e.g. walk-out2)
 #   SETUP=<name|file>  setup from test/setups run at gameplay start, before the replay
 #                      (e.g. dukes-night-rain)
 #   PRESHOT="cmd"      run before the final screenshot (e.g. test/desktop/shot.sh extra shots)
-#   PROFILE=<dir>      profile to copy (save/ and profile_settings.bin), default test/profile;
+#   PROFILE=<dir>      profile to copy (save/ and profile_settings.bin; EFLC: save-eflc/ and
+#                      profile_settings-eflc.bin, which may be missing), default test/profile;
 #                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
 #   SIZE=<w>x<h>       screen size, default 1280x720
 #   INTRO=1            keep the legal screen and logos (the build runs with --skip-intro otherwise)
@@ -44,29 +46,37 @@ if [ -z "${RELIBERTY_TEST_SESSION:-}" ]; then
     exit $status
 fi
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
-BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty}"
+GAME_ID="${GAME:-gta4-us}"
+BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty-$GAME_ID}"
 RUN="$ROOT/build/run-x64"
 LOG="$RUN/reliberty.log"
 
-if pgrep -x 'reliberty|reliberty.exe' >/dev/null && [ "${FORCE:-0}" != 1 ]; then
+# Every name the games go by: reliberty (before they had their ids) and reliberty-<id>, which the
+# kernel cuts to 15 characters ("reliberty-gta4-"). Not reliberty-builder.
+GAMES='reliberty(\.exe)?|reliberty-(gta4|eflc)-.*'
+if pgrep -x "$GAMES" >/dev/null && [ "${FORCE:-0}" != 1 ]; then
     echo "reliberty is already running (yours?); not touching it. FORCE=1 stops it." >&2
     exit 1
 fi
-pkill -9 -x 'reliberty|reliberty.exe' 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
+pkill -9 -x "$GAMES" 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
 mkdir -p "$RUN"
-GAME_CMD=(./reliberty)
+EXE="$(basename "$BIN")"
+GAME_CMD=("./$EXE")
 case "$BIN" in
     *.exe)
-        cp "$BIN" "$RUN/reliberty.exe"
+        cp "$BIN" "$RUN/$EXE"
         [ "$RUN/libreliberty_alias.so" -nt "$ROOT/tools/wine/alias.c" ] ||
             gcc -shared -fPIC -O2 -o "$RUN/libreliberty_alias.so" "$ROOT/tools/wine/alias.c" || exit 1
         export WINEPREFIX="$RUN/wine" WINEDEBUG=-all
-        GAME_CMD=(env LD_PRELOAD="$RUN/libreliberty_alias.so" wine ./reliberty.exe) ;;
-    *) cp "$BIN" "$RUN/reliberty" ;;
+        GAME_CMD=(env LD_PRELOAD="$RUN/libreliberty_alias.so" wine "./$EXE") ;;
+    *) cp "$BIN" "$RUN/$EXE" ;;
 esac
 touch "$RUN/portable.txt"
 PROFILE="${PROFILE:-$ROOT/test/profile}"
-rm -rf "$RUN/save" && cp -r "$PROFILE/save" "$RUN/save" && cp "$PROFILE/profile_settings.bin" "$RUN/"
+SUFFIX=""; case "$GAME_ID" in eflc-*) SUFFIX=-eflc ;; esac
+rm -rf "$RUN/save$SUFFIX" "$RUN/profile_settings$SUFFIX.bin"
+[ ! -d "$PROFILE/save$SUFFIX" ] || cp -r "$PROFILE/save$SUFFIX" "$RUN/"
+[ ! -f "$PROFILE/profile_settings$SUFFIX.bin" ] || cp "$PROFILE/profile_settings$SUFFIX.bin" "$RUN/"
 export RELIBERTY_LIVE_DIR="$RUN/live"
 rm -rf "$RELIBERTY_LIVE_DIR" && mkdir -p "$RELIBERTY_LIVE_DIR"
 
@@ -80,6 +90,12 @@ if [ -n "${SETUP:-}" ]; then
     REPLAY_ENV+=(RELIBERTY_SETUP="$(realpath "$setup")")
 fi
 
+# The game's files: gamefiles-<id>, or a gamefiles folder with that game.
+if [ -z "${RELIBERTY_GAMEFILES:-}" ]; then
+    RELIBERTY_GAMEFILES="$ROOT/gamefiles-$GAME_ID"
+    [ -e "$RELIBERTY_GAMEFILES/default.xex" ] || RELIBERTY_GAMEFILES="$ROOT/gamefiles"
+fi
+
 cd "$RUN"
 SIZE="${SIZE:-1280x720}"
 # No lock screen: it follows the desktop's session, and would cover the screen in SCREEN=1 shots.
@@ -89,7 +105,7 @@ kwin_wayland --no-lockscreen --virtual --width "${SIZE%x*}" --height "${SIZE#*x}
 KWIN=$!
 sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \
-    RELIBERTY_GAMEFILES="${RELIBERTY_GAMEFILES:-$ROOT/gamefiles}" \
+    RELIBERTY_GAMEFILES="$RELIBERTY_GAMEFILES" \
     RELIBERTY_LOCATIONS="${RELIBERTY_LOCATIONS:-$ROOT/test/locations.txt}" \
     "${REPLAY_ENV[@]}" "$@" "${GAME_CMD[@]}" $([ "${INTRO:-0}" = 1 ] || echo --skip-intro) > "$LOG" 2>&1 &
 GAME=$!
@@ -98,4 +114,4 @@ eval "${PRESHOT:-true}"
 "$ROOT/test/desktop/shot.sh" "$SHOT"
 kill -9 $GAME 2>/dev/null; [ -z "${WINEPREFIX:-}" ] || wineserver -k 2>/dev/null
 kill $KWIN 2>/dev/null; sleep 0.5; kill -9 $KWIN 2>/dev/null
-grep "swap #\|\[Crash\] signal\|Game files" "$LOG" | tail -3 | cut -c1-300
+grep "swap #\|\[Crash\] signal\|Game files: " "$LOG" | tail -3 | cut -c1-300

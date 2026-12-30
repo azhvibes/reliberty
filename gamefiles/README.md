@@ -17,12 +17,29 @@ gamefiles/
 Get them by extracting the disc image (ISO) of a copy you own, e.g. with `extract-xiso`.
 `$SystemUpdate/` from the disc is not needed.
 
-Instead of this folder you can use any of these (the first one containing `default.xex` wins):
+## Several games
 
-1. the folder in `$RELIBERTY_GAMEFILES` (or `--gamefiles <folder>` when starting the game)
-2. `gamefiles/` next to the `reliberty` binary
-3. `~/.local/share/reliberty/gamefiles` (`$XDG_DATA_HOME/reliberty/gamefiles`)
+Each supported game has a name of its own, used for its folder and its executable:
 
-Everything in this folder except this README is ignored by git. Never commit or share game files,
-or anything built from them: the `build/` folder and the `reliberty` binary contain code
+| Game | Game files | Executable |
+|---|---|---|
+| Grand Theft Auto IV (US) | `gamefiles-gta4-us/` | `reliberty-gta4-us` |
+| Grand Theft Auto: Episodes from Liberty City (US), experimental | `gamefiles-eflc-us/` | `reliberty-eflc-us` |
+
+Put them next to this folder to build both. This folder, without a game in its name, works for
+either game, one at a time.
+
+## Where a game looks
+
+The first of these that holds the game's `default.xex`:
+
+1. the folder in `--gamefiles <folder>` or `$RELIBERTY_GAMEFILES`; another game there is an error
+2. next to the executable: `gamefiles-<game>/`, then `gamefiles/`
+3. in `~/.local/share/reliberty/` (`$XDG_DATA_HOME/reliberty/`; Windows `%LOCALAPPDATA%\reliberty\`):
+   `gamefiles-<game>/`, then `gamefiles/`
+
+A `gamefiles/` with another game is skipped; the log says so.
+
+Everything in these folders except this README is ignored by git. Never commit or share game files,
+or anything built from them: the `build/` folder and the `reliberty-*` executables contain code
 recompiled from your `default.xex`.

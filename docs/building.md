@@ -18,17 +18,38 @@ Linux arm64 and Windows x64, may be redistributed, and is the compiler reliberty
 again from scratch.
 
 ```
-tools/build/build.sh [preset] [--shell]
+tools/build/build.sh [preset] [--game <id>]... [--shell]
 ```
+
+## Supported games
+
+A game version is `<game>-<region>`: `gta4-us` and `eflc-us` ([episodes.md](episodes.md)). It names
+the executable (`reliberty-gta4-us`), the game files (`gamefiles-gta4-us`), the generated code
+(`build/generated/gta4-us/`) and the configuration, `recomp/config/gta4-us/`:
+
+| File | |
+|---|---|
+| `game.toml` | what the version is: title, `default.xex`'s SHA-1, media ID and image size, extra shader folder. The list of supported games is these files; CMake, `build.sh` and the engine bundle read them |
+| `recomp.toml`, `switch_tables.toml` | XenonRecomp's configuration |
+| `ppc_config.h` | the `ppc_config.h` it generates, which the engine is compiled against |
+| `addresses.txt` | the guest addresses `src/` uses, GTA IV US -> this version (not for `gta4-us`) |
+
+The build takes the game files from `$RELIBERTY_GAMEFILES` or `gamefiles-<id>/`, or from
+`gamefiles/` for the game that is in it. Without `--game` it builds the game in
+`$RELIBERTY_GAMEFILES`, or every supported game it finds. `--game` can be repeated. All games of a
+preset share one build directory and one `dist/`, so building one leaves the other's executable
+there.
+
+## Presets
 
 | Preset | Build type | Debug tools | Output |
 |---|---|---|---|
-| `linux-x64-dev` (default) | RelWithDebInfo | on | `build/linux-x64-dev/dist/reliberty` |
-| `linux-x64-prod` | Release + LTO | off | `build/linux-x64-prod/dist/reliberty` |
-| `linux-arm64-dev` | RelWithDebInfo | on | `build/linux-arm64-dev/dist/reliberty` |
-| `linux-arm64-prod` | Release + LTO | off | `build/linux-arm64-prod/dist/reliberty` |
-| `windows-x64-dev` | RelWithDebInfo | on | `build/windows-x64-dev/dist/reliberty.exe` |
-| `windows-x64-prod` | Release + LTO | off | `build/windows-x64-prod/dist/reliberty.exe` |
+| `linux-x64-dev` (default) | RelWithDebInfo | on | `build/linux-x64-dev/dist/reliberty-<id>` |
+| `linux-x64-prod` | Release + LTO | off | `build/linux-x64-prod/dist/reliberty-<id>` |
+| `linux-arm64-dev` | RelWithDebInfo | on | `build/linux-arm64-dev/dist/reliberty-<id>` |
+| `linux-arm64-prod` | Release + LTO | off | `build/linux-arm64-prod/dist/reliberty-<id>` |
+| `windows-x64-dev` | RelWithDebInfo | on | `build/windows-x64-dev/dist/reliberty-<id>.exe` |
+| `windows-x64-prod` | Release + LTO | off | `build/windows-x64-prod/dist/reliberty-<id>.exe` |
 
 `dev` keeps debug tools. `prod` is the build for playing: Release, LTO, debug tools compiled out.
 Linux is the primary target. Windows x64 is cross-compiled with llvm-mingw's
@@ -48,17 +69,17 @@ true` under `[System]` in `config.toml` opens one. Dev exes keep their console. 
 64 KB aligned, and AWE cannot map a page twice; GTA IV never touches it (issue #82), so it stays
 unmapped and an access is logged. No privileges are needed. Under Wine all three views are mapped
 with the Linux `memfd` path. A log line at startup reports which views alias. Graphics are Vulkan.
-`wine reliberty.exe` on the Linux host uses the host GPU through winevulkan. Wine's syscall
+`wine reliberty-gta4-us.exe` on the Linux host uses the host GPU through winevulkan. Wine's syscall
 dispatch rejects a raw `syscall` from the exe, so the physical views under Wine are mapped by
 `tools/wine/alias.c`:
 
 ```
 gcc -shared -fPIC -O2 -o libreliberty_alias.so tools/wine/alias.c
-LD_PRELOAD=./libreliberty_alias.so wine reliberty.exe
+LD_PRELOAD=./libreliberty_alias.so wine reliberty-gta4-us.exe
 ```
 
 Headless tests of a Windows build go through `test/desktop/run-headless.sh` with
-`BIN=build/windows-x64-dev/dist/reliberty.exe`: it does the above in its private session and Wine
+`BIN=build/windows-x64-dev/dist/reliberty-gta4-us.exe`: it does the above in its private session and Wine
 prefix. Never start Wine's display drivers or a test KWin on the desktop's session.
 
 The RPF cipher is tiny-AES (AES-256-ECB, 16 passes; `src/kernel/aes_ecb.cpp`) on every platform:
@@ -76,35 +97,54 @@ on its own, for build paths that do not go through `tools/build/build.sh`.
 2. Host tools are built (`tools/hosttools`): XenonRecomp, XenosRecomp, file_to_c,
    `reliberty-builder` ([builder.md](builder.md)) and `xex_tool`, which reads the RPF archive key
    and the embedded shaders from `default.xex` and extracts the shaders from `common.rpf`.
-3. From your game files, into `build/generated/` (never committed):
+3. From each game's files, into `build/generated/<id>/` (never committed):
    - `rpf.key`: the archive key, found in `default.xex` by its SHA-1;
-   - `ppc/`: the game's code recompiled to C++ (XenonRecomp, config `recomp/config/gta4.toml`);
+   - `ppc/`: the game's code recompiled to C++ (XenonRecomp, config `recomp/config/<id>/recomp.toml`);
    - `shaders/`: the shader containers from `common.rpf` (`xex_tool rpf-shaders`) and
-     `default.xex` (`xex_tool shaders`);
+     `default.xex` (`xex_tool shaders`), and of loose effect files (`xex_tool dir-shaders`, EFLC);
    - `shader_cache.cpp`: those shaders recompiled to SPIR-V (XenosRecomp).
    Each step is skipped when its inputs have not changed.
-4. CMake builds the engine (`src/`, the static library `reliberty_engine`) and the recompiled
-   code (`recomp/`, `reliberty_recomp`) for the preset, and links them into `reliberty`. The engine
-   is linked as a whole archive: the generated code defines every guest function as a weak symbol,
-   which would not pull the engine's strong overrides (hooks) out of a normal archive.
+4. CMake builds the engine (`src/`) and the games' recompiled code (`recomp/`,
+   `reliberty_recomp_<id>`) for the preset, and links `reliberty-<id>` for each game.
+
+## The engine's libraries
+
+| Library | Sources | Compiled |
+|---|---|---|
+| `libreliberty.a` (`reliberty_shared`) | everything in `src/` but the two folders below | once |
+| `libreliberty_game.a` (`reliberty_game_<id>`) | `src/hooks/`, `src/patches/` | once per game |
+
+`src/hooks/` holds the hooks on guest functions that the kernel, file, GPU and thread code need and
+`g_game` (`src/game_info.h`): the constants the shared code needs from its game, such as the range
+of the guest code, the save folder and a few guest addresses. `src/patches/` changes the game itself
+and knows its structures.
+
+Shared code cannot depend on the game by accident: the headers it is compiled against have no
+`sub_XXXXXXXX`, no `GuestAddress()` and none of `ppc_config.h`'s image constants, so such code does
+not compile there. Put it into a hook, or the value into `GameInfo`.
+
+Both are static and linked as whole archives: the generated code defines every guest function as a
+weak symbol, which would not pull the engine's strong overrides (hooks) out of a normal archive.
+Each game stays one file, and a prod build optimises across all of it.
 
 The engine never includes the generated headers. Its `<ppc/...>` headers are made by
-`tools/build/engine_ppc_headers.cmake`: the committed `recomp/config/ppc_config.h`, XenonRecomp's
-`ppc_context.h` template, and declarations of the guest functions `src/` names (`sub_XXXXXXXX`).
+`tools/build/engine_ppc_headers.cmake`: the committed `recomp/config/<id>/ppc_config.h`, XenonRecomp's
+`ppc_context.h` template, and declarations of the guest functions `src/` names (`sub_XXXXXXXX`,
+translated with `addresses.txt` for other games than `gta4-us`).
 That is what lets the engine be built without game files ([builder.md](builder.md)). The build
 checks that the `ppc_config.h` XenonRecomp generates is the committed one; when
-`recomp/config/gta4.toml` changes the config flags, copy `build/generated/ppc/ppc_config.h` over it.
+`recomp.toml` changes the config flags, copy `build/generated/<id>/ppc/ppc_config.h` over it.
 
 ## Layout
 
 ```
 src/        engine: kernel (XAM/XBOXKRNL), gpu (command processor, Xenos bridge), apu (XMA),
-            hid, patches, debugging, user (config, paths)
-recomp/     XenonRecomp config and the CMake for the generated code
+            hid, debugging, user (config, paths); per game: hooks, patches
+recomp/     each game's configuration and the CMake for the generated code
 tools/      build scripts, host tools, patches, XenonRecomp/XenosRecomp submodules
 thirdparty/ submodules
 test/       replays and test runners
-gamefiles/  your game (gitignored)
+gamefiles/  your game (gitignored), also gamefiles-<id>/
 build/      everything generated (gitignored)
 ```
 

@@ -71,7 +71,7 @@ bool GTA4_FollowCameraAngles(float& heading, float& pitch); // gta4_camera_look.
 
 namespace
 {
-    constexpr uint32_t kCommandTable = 0x830F4FE0;
+    constexpr uint32_t kCommandTable = GuestAddress(0x830F4FE0);
 
     std::mutex g_mutex;
     std::unordered_map<uint32_t, uint32_t> g_handlers; // name hash -> guest handler

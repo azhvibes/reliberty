@@ -10,6 +10,7 @@
 //   xex_tool rpf-shaders <default.xex> <common.rpf> <output dir>
 //                                                  writes every shader container in the archive's
 //                                                  shaders/fxl_final/*.fxc to <effect>/<index>.xsh
+//   xex_tool dir-shaders <directory> <output dir>  the same for a directory of .fxc files
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -145,6 +146,50 @@ static bool ReadRpf(const std::array<uint8_t, 32>& key, const std::vector<uint8_
     return true;
 }
 
+// In RAGE's .fxc files each Xbox 360 shader container (flags 0x102A11xx) follows a 16-bit
+// size at an arbitrary byte offset, while XenosRecomp only looks at 4-byte aligned offsets.
+static uint32_t WriteEffectShaders(const uint8_t* data, size_t size, const std::filesystem::path& outputDir)
+{
+    uint32_t index = 0;
+    for (size_t start = 0; start + 3 <= size;)
+    {
+        if (data[start] != 0x10 || data[start + 1] != 0x2A || data[start + 2] != 0x11)
+        {
+            start++;
+            continue;
+        }
+        const size_t match = start;
+        start += 3; // matches do not overlap
+        if (match < 2 || match + 0x24 > size)
+            continue;
+        const size_t containerSize = size_t(LoadBE32(data + match + 4)) + LoadBE32(data + match + 8);
+        const uint32_t sizePrefix = uint32_t(data[match - 2]) | (uint32_t(data[match - 1]) << 8);
+        if (containerSize != sizePrefix || LoadBE32(data + match + 0x1C) != 0 || LoadBE32(data + match + 0x20) != 0 ||
+            match + containerSize > size)
+            continue;
+        std::filesystem::create_directories(outputDir);
+        std::ofstream out(outputDir / (std::to_string(index++) + ".xsh"), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(data + match), std::streamsize(containerSize));
+    }
+    return index;
+}
+
+// Loose effects (Episodes from Liberty City's update/shaders/fxl_final).
+static int WriteDirectoryShaders(const std::filesystem::path& directory, const std::filesystem::path& outputDir)
+{
+    uint32_t written = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(directory))
+    {
+        if (entry.path().extension() != ".fxc")
+            continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        const std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        written += WriteEffectShaders(data.data(), data.size(), outputDir / entry.path().stem());
+    }
+    printf("xex_tool: %u shaders from %s written to %s\n", written, directory.string().c_str(), outputDir.string().c_str());
+    return written != 0 ? 0 : 1;
+}
+
 static int WriteRpfShaders(const Image& image, const char* archivePath, const std::filesystem::path& outputDir)
 {
     const auto key = XexAesKey::Find(image.data.get(), image.size);
@@ -156,8 +201,6 @@ static int WriteRpfShaders(const Image& image, const char* archivePath, const st
     std::ifstream in(archivePath, std::ios::binary);
     const std::vector<uint8_t> archive((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
-    // In RAGE's .fxc files each Xbox 360 shader container (flags 0x102A11xx) follows a 16-bit
-    // size at an arbitrary byte offset, while XenosRecomp only looks at 4-byte aligned offsets.
     uint32_t written = 0;
     const std::string prefix = "shaders/fxl_final/", suffix = ".fxc";
     const bool ok = ReadRpf(*key, archive, [&](const std::string& path, const uint8_t* data, size_t size)
@@ -165,30 +208,7 @@ static int WriteRpfShaders(const Image& image, const char* archivePath, const st
         if (path.compare(0, prefix.size(), prefix) != 0 || path.size() < suffix.size() ||
             path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0)
             return;
-        const std::string effect = std::filesystem::path(path).stem().string();
-        uint32_t index = 0;
-        for (size_t start = 0; start + 3 <= size;)
-        {
-            if (data[start] != 0x10 || data[start + 1] != 0x2A || data[start + 2] != 0x11)
-            {
-                start++;
-                continue;
-            }
-            const size_t match = start;
-            start += 3; // matches do not overlap
-            if (match < 2 || match + 0x24 > size)
-                continue;
-            const size_t containerSize = size_t(LoadBE32(data + match + 4)) + LoadBE32(data + match + 8);
-            const uint32_t sizePrefix = uint32_t(data[match - 2]) | (uint32_t(data[match - 1]) << 8);
-            if (containerSize != sizePrefix || LoadBE32(data + match + 0x1C) != 0 || LoadBE32(data + match + 0x20) != 0 ||
-                match + containerSize > size)
-                continue;
-            const std::filesystem::path target = outputDir / effect / (std::to_string(index++) + ".xsh");
-            std::filesystem::create_directories(target.parent_path());
-            std::ofstream out(target, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char*>(data + match), std::streamsize(containerSize));
-            written++;
-        }
+        written += WriteEffectShaders(data, size, outputDir / std::filesystem::path(path).stem());
     });
     if (!ok)
     {
@@ -209,6 +229,9 @@ static int WriteImage(const Image& image, const std::filesystem::path& outputFil
 
 int main(int argc, char** argv)
 {
+    if (argc == 4 && strcmp(argv[1], "dir-shaders") == 0)
+        return WriteDirectoryShaders(argv[2], argv[3]);
+
     const bool rpf = argc == 5 && strcmp(argv[1], "rpf-shaders") == 0;
     if (!rpf && (argc != 4 || (strcmp(argv[1], "aes-key") != 0 && strcmp(argv[1], "shaders") != 0 && strcmp(argv[1], "image") != 0)))
     {

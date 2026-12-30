@@ -14,6 +14,7 @@
 
 #include <stdafx.h>
 #include "gta4_draw_distance.h"
+#include "gta4_lod_pool.h"
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
@@ -143,7 +144,7 @@ std::string DrawDistance::ModelSource(uint32_t modelInfo)
 // thread (sub_824E1F48) or a worker task (sub_82221530) walks. Both look up the model info with
 // index -1, read the word in front of the model table (13) and call through it. At 1x the race
 // was never seen. The loops already have a "skip this entity" path; these mid-function hooks
-// (recomp/config/gta4.toml) take it for removed entities. sub_82221530's path also clears the
+// (recomp/config/*/recomp.toml) take it for removed entities. sub_82221530's path also clears the
 // stale list entry.
 bool GTA4_SkipRemovedEntity(PPCRegister& r31)
 {
@@ -234,11 +235,11 @@ PPC_FUNC(sub_828DC5A0)
     {
         const uint32_t object = ctx.r3.u32;
         const uint32_t entryIndex = ctx.r4.u32;
-        if (GuestReadable(object, 136))
+        if (GuestReadable(object, LodPool::kSize))
         {
-            const uint32_t entries = GuestU32(object + 132);
+            const uint32_t entries = GuestU32(object + LodPool::kSlots);
             const uint64_t entry64 = uint64_t(entries) + uint64_t(entryIndex) * 64;
-            const uint32_t array = GuestU32(object + 112);
+            const uint32_t array = GuestU32(object + LodPool::kNodes);
             if (entry64 <= 0xFFFFFFFFull && GuestReadable(uint32_t(entry64), 28))
             {
                 const uint32_t entry = uint32_t(entry64);

@@ -150,7 +150,7 @@ HEAP_GETTER(sub_827D9358, "largest free")
 // was [Graphics] StreamingMemory (console / +40 MB / +52 MB); +52 MB is now always used.
 namespace
 {
-    constexpr uint32_t kHeap = 0x82AA18A8;
+    constexpr uint32_t kHeap = GuestAddress(0x82AA18A8);
     constexpr uint32_t kHeapSize = 0x11000000, kHeapBlock = 0x2000;
     constexpr uint32_t kExtraHeap = 52u << 20, kExtraBudget = 68u << 20;
 }
@@ -158,7 +158,7 @@ namespace
 extern "C" PPC_FUNC(__imp__sub_827D87D8);
 PPC_FUNC(sub_827D87D8)
 {
-    if (uint32_t(ctx.lr) == 0x8218C0FC && ctx.r3.u32 == (kHeapSize / kHeapBlock) * 6)
+    if (uint32_t(ctx.lr) == GuestAddress(0x8218C0FC) && ctx.r3.u32 == (kHeapSize / kHeapBlock) * 6)
         ctx.r3.u64 = ((kHeapSize + kExtraHeap) / kHeapBlock) * 6;
     __imp__sub_827D87D8(ctx, base);
 }
@@ -166,7 +166,7 @@ PPC_FUNC(sub_827D87D8)
 extern "C" PPC_FUNC(__imp__sub_827D87F0);
 PPC_FUNC(sub_827D87F0)
 {
-    if (uint32_t(ctx.lr) == 0x8218C13C && ctx.r3.u32 == kHeapSize)
+    if (uint32_t(ctx.lr) == GuestAddress(0x8218C13C) && ctx.r3.u32 == kHeapSize)
         ctx.r3.u64 = kHeapSize + kExtraHeap;
     __imp__sub_827D87F0(ctx, base);
 }

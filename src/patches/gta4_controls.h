@@ -8,10 +8,6 @@ template<typename T, bool isHidden> class ConfigDef;
 // Keyboard and mouse controls (issue #6), see gta4_controls.cpp.
 namespace GTA4Controls
 {
-    // Byte the IS_PAUSE_MENU_ACTIVE native returns (sub_8259B7D0); CControl::Update then only
-    // updates the frontend mapper.
-    inline constexpr uint32_t kPauseMenuActiveAddress = 0x82BEC860;
-
     bool IsPauseMenuActive();
 
     // Radians per mouse count for Config::MouseSensitivity (0..10, 5 = 0.002, x2 every 2.5 steps).
