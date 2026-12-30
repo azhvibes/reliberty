@@ -84,8 +84,8 @@ layout.
 2. Start it. On Linux, make the AppImage executable first (`chmod +x`, or in the file's
    properties). On Windows, the first start unpacks it (a few seconds), and the file is not
    signed, so SmartScreen may ask: "More info", then "Run anyway".
-3. Add the folder with the game files (one folder per game, if you have both) and choose an install
-   folder, then **Build**. Each game takes about 2-3 minutes on a recent 8-core machine and needs
+3. Drop the folder with the game files onto the window, or pick it with **Choose folder…** (one folder
+   per game, if you have both), and choose an install folder, then **Build**. Each game takes about 2-3 minutes on a recent 8-core machine and needs
    about 3 GB (plus the game files, if you copy them).
 4. **Play**.
 

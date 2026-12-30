@@ -91,10 +91,12 @@ memory views) and a Vulkan driver.
 
 `reliberty-builder` (`tools/builder/gui/`) is what players start: SDL3 and Dear ImGui drawn with
 SDL_Renderer, so it needs no particular GPU support (Direct3D, OpenGL or software, whatever SDL
-finds). One screen holds the list of games (title, region, size, folder, Remove) with a row to add
-more, the install folder, Copy or Link for the game files, the compile threads (auto, or 1 to the
-processor threads) and Build. Browse in the add row takes several folders at once; a path can also be
-typed, for systems without a folder dialog. An added folder is checked at once: a game that is not
+finds). One screen holds the list of games (title, region, size, folder, Remove) with a drop area
+under it, the install folder, Copy or Link for the game files, the compile threads (auto, or 1 to the
+processor threads) and Build. Game folders are dropped onto the window (the area lights up while one is
+dragged over it; several at once work, and a `default.xex` stands for its folder) or picked with the
+area's button. Without a folder dialog (Linux without a portal and zenity) a line says so; the folder
+can still be dropped or given with `--game-files`. An added folder is checked at once: a game that is not
 supported, or one that is in the list already, is not added, and a line says why. Under the form one
 box lists the checks, each one line with the details on hover: free space against 3 GB per game plus
 the game files that will be copied, the executables that will be replaced, an older version's

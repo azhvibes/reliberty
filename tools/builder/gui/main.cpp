@@ -357,6 +357,8 @@ namespace
         void AddGame(const std::string& folder);
         void CheckAddedGames();
         void GameList();
+        void DropArea();
+        void DropEvent(const SDL_Event& event);
         void OpenFolder(const fs::path& path);
         void Screenshot();
         void FitWindow();
@@ -373,6 +375,7 @@ namespace
         ImFont* m_titleFont = nullptr;
         float m_scale = 0; // display scale the fonts and textures were made for
         float m_setupHeight = 0; // window height the setup screen needs (window coordinates)
+        float m_lastSetupHeight = 0; // the same, a frame earlier
         float m_checksHeight = 0; // the setup screen's box of checks, as last drawn
         bool m_quit = false;
 
@@ -383,7 +386,8 @@ namespace
         std::vector<GameEntry> m_games;
         std::deque<std::string> m_addedFolders; // to be checked, then in m_games or m_rejected
         std::vector<std::string> m_rejected;    // why a folder was not added
-        std::string m_typedFolder;
+        bool m_dragging = false;                // something is dragged over the window
+        std::vector<std::string> m_dropped;     // until the drop is complete
         std::string m_output;
         Builder::GameFilesMode m_mode = Builder::GameFilesMode::Link;
         int m_jobs = 0;
@@ -398,6 +402,7 @@ namespace
         std::mutex m_dialogMutex;
         bool m_dialogGames = false;
         std::vector<std::string> m_dialogResult;
+        std::string m_dialogError;
 
         Screen m_screen = Screen::Setup;
         std::thread m_worker;
@@ -730,11 +735,14 @@ namespace
             // Idle on the setup screen until something happens; redraw continuously while
             // building (progress) or while a check is running (its spinner).
             const bool animate = m_screen == Screen::Building || m_screen == Screen::Unpacking || m_gameCheck.Busy() || !m_addedFolders.empty() || !m_vulkan || !m_screenshots.empty();
-            if (!animate && SDL_WaitEventTimeout(&event, 500))
-                SDL_PushEvent(&event);
-            while (SDL_PollEvent(&event))
+            // The event that ends the wait is handled first: put back into the queue it would come
+            // after the others (the end of a drag before its beginning).
+            bool waited = !animate && SDL_WaitEventTimeout(&event, 500);
+            while (waited || SDL_PollEvent(&event))
             {
+                waited = false;
                 ImGui_ImplSDL3_ProcessEvent(&event);
+                DropEvent(event);
                 if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                     m_quit = true;
                 if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
@@ -794,6 +802,13 @@ namespace
                 }
             }
             m_dialogResult.clear();
+            if (!m_dialogError.empty())
+            {
+                SDL_Log("folder dialog: %s", m_dialogError.c_str());
+                m_rejected = { std::string("The folder dialog did not open. ") + (m_dialogGames
+                    ? "Drop the folder on the window, or start the builder with --game-files <folder>." : "Type the install folder's path instead.") };
+            }
+            m_dialogError.clear();
         }
         if (m_workerDone)
             FinishBuild();
@@ -846,7 +861,10 @@ namespace
     {
         if (m_setupHeight > 0)
         {
-            const int needed = int(std::ceil(m_setupHeight));
+            // What two frames in a row need: when a game joins the list, the first one still counts
+            // the box of checks as it was before (frame 1 has only itself, frame 0 had no box).
+            const int needed = int(std::ceil(m_frame == 1 ? m_setupHeight : std::min(m_setupHeight, m_lastSetupHeight)));
+            m_lastSetupHeight = m_setupHeight;
             int minWidth = 0, minHeight = 0, width = 0, height = 0;
             SDL_GetWindowMinimumSize(m_window, &minWidth, &minHeight);
             if (minHeight != needed)
@@ -948,13 +966,13 @@ namespace
         SDL_ShowOpenFolderDialog([](void* userdata, const char* const* files, int)
         {
             auto* app = static_cast<App*>(userdata);
+            std::lock_guard lock(app->m_dialogMutex);
             if (files == nullptr)
             {
-                // No dialog on this system (Linux: no portal and no zenity): the path is typed in.
-                SDL_Log("folder dialog: %s", SDL_GetError());
+                // No dialog on this system (Linux: no portal and no zenity).
+                app->m_dialogError = SDL_GetError();
                 return;
             }
-            std::lock_guard lock(app->m_dialogMutex);
             for (; *files != nullptr; files++)
                 app->m_dialogResult.emplace_back(*files);
         }, this, m_window, location.empty() ? nullptr : location.c_str(), games);
@@ -1019,7 +1037,126 @@ namespace
         m_gameCheck.Forget();
     }
 
-    // The games to build, and a row to add one.
+    // Folders dragged onto the window: anywhere on it, the area only shows where they go. A drag that
+    // leaves the window without a drop is completed too, with nothing dropped.
+    void App::DropEvent(const SDL_Event& event)
+    {
+        switch (event.type)
+        {
+        case SDL_EVENT_DROP_BEGIN:
+        case SDL_EVENT_DROP_POSITION:
+            m_dragging = true;
+            break;
+        case SDL_EVENT_DROP_FILE:
+            if (event.drop.data != nullptr)
+            {
+                // The game's executable stands for its folder.
+                const fs::path path = StringPath(event.drop.data);
+                m_dropped.push_back(path.filename() == "default.xex" ? PathString(path.parent_path()) : event.drop.data);
+            }
+            break;
+        case SDL_EVENT_DROP_COMPLETE:
+            m_dragging = false;
+            if (m_screen == Screen::Setup && !m_dropped.empty())
+            {
+                m_rejected.clear();
+                for (const auto& folder : m_dropped)
+                    AddGame(folder);
+            }
+            m_dropped.clear();
+            break;
+        }
+    }
+
+    // A dashed outline: the usual sign for a place to drop things.
+    void DashedRect(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float rounding, ImU32 color, float thickness, float dash)
+    {
+        draw->PathRect(ImVec2(min.x + 0.5f, min.y + 0.5f), ImVec2(max.x - 0.5f, max.y - 0.5f), rounding); // on pixel centers, as AddRect
+        const std::vector<ImVec2> outline(draw->_Path.begin(), draw->_Path.end());
+        draw->PathClear();
+        // Whole dashes around the outline, so its end meets its beginning.
+        auto length = [](const ImVec2& a, const ImVec2& b) { return std::hypot(b.x - a.x, b.y - a.y); };
+        float total = 0;
+        for (size_t i = 0; i < outline.size(); i++)
+            total += length(outline[i], outline[(i + 1) % outline.size()]);
+        dash = total / (2 * std::max(1.0f, std::round(total / (2 * dash))));
+        float left = dash;
+        bool on = true;
+        draw->PathLineTo(outline.front());
+        for (size_t i = 0; i < outline.size(); i++)
+        {
+            ImVec2 from = outline[i];
+            const ImVec2 to = outline[(i + 1) % outline.size()];
+            for (float rest = length(from, to); rest > 0;)
+            {
+                const float step = std::min(rest, left);
+                from = ImVec2(from.x + (to.x - from.x) * step / rest, from.y + (to.y - from.y) * step / rest);
+                rest -= step;
+                left -= step;
+                if (on)
+                    draw->PathLineTo(from);
+                if (left <= 0)
+                {
+                    if (on)
+                        draw->PathStroke(color, 0, thickness);
+                    on = !on;
+                    left = dash;
+                    if (on)
+                        draw->PathLineTo(from);
+                }
+            }
+        }
+        draw->PathStroke(color, 0, thickness);
+    }
+
+    // Where game folders are dropped, with the folder dialog's button in the middle.
+    void App::DropArea()
+    {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const float font = ImGui::GetFontSize();
+        const char* title = m_dragging ? "Drop the folder to add the game"
+            : m_games.empty() ? "Drop the folder with the game files here" : "Drop another game's folder here";
+        const char* button = "Choose folder…";
+        const char* hint = m_games.empty() ? "The contents of the disc: default.xex, common.rpf, …" : nullptr;
+
+        const float padding = font * 1.1f;
+        const float height = padding * 2 + font + style.ItemSpacing.y + ImGui::GetFrameHeight() + (hint != nullptr ? style.ItemSpacing.y + font : 0);
+        const ImVec2 start = ImGui::GetCursorPos();
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const ImVec2 max(min.x + width, min.y + height);
+        draw->AddRectFilled(min, max, ImGui::GetColorU32(m_dragging ? Rgb(0x2F7A6C, 0.45f) : Rgb(0x0B151C, 0.6f)), style.FrameRounding);
+        if (m_dragging)
+            draw->AddRect(min, max, ImGui::GetColorU32(kTealLight), style.FrameRounding, 0, font * 0.12f);
+        else
+            DashedRect(draw, min, max, style.FrameRounding, ImGui::GetColorU32(Rgb(0x5FB3A1, 0.8f)), std::max(1.0f, font * 0.08f), font * 0.4f);
+
+        // A folder before the title.
+        const float iconWidth = font * 1.15f, iconHeight = font * 0.85f, gap = style.ItemInnerSpacing.x;
+        const float titleWidth = iconWidth + gap + ImGui::CalcTextSize(title).x;
+        const ImVec2 icon(min.x + (width - titleWidth) * 0.5f, min.y + padding + (font - iconHeight) * 0.5f);
+        const ImU32 iconColor = ImGui::GetColorU32(m_dragging ? kTealLight : kTeal);
+        draw->AddRectFilled(icon, ImVec2(icon.x + iconWidth * 0.45f, icon.y + iconHeight * 0.5f), iconColor, font * 0.1f);
+        draw->AddRectFilled(ImVec2(icon.x, icon.y + iconHeight * 0.18f), ImVec2(icon.x + iconWidth, icon.y + iconHeight), iconColor, font * 0.1f);
+        ImGui::SetCursorPos(ImVec2(start.x + (width - titleWidth) * 0.5f + iconWidth + gap, start.y + padding));
+        ImGui::TextUnformatted(title);
+
+        const float buttonWidth = ImGui::CalcTextSize(button).x + style.FramePadding.x * 4;
+        ImGui::SetCursorPos(ImVec2(start.x + (width - buttonWidth) * 0.5f, start.y + padding + font + style.ItemSpacing.y));
+        if (ImGui::Button(button, ImVec2(buttonWidth, 0)))
+            PickFolder(true, m_games.empty() ? std::string() : PathString(StringPath(m_games.back().folder).parent_path()));
+
+        if (hint != nullptr)
+        {
+            ImGui::SetCursorPos(ImVec2(start.x + (width - ImGui::CalcTextSize(hint).x) * 0.5f, start.y + height - padding - font));
+            ImGui::TextDisabled("%s", hint);
+        }
+        ImGui::SetCursorPos(start);
+        ImGui::Dummy(ImVec2(width, height));
+    }
+
+    // The games to build, and the area to add one.
     void App::GameList()
     {
         const ImGuiStyle& style = ImGui::GetStyle();
@@ -1054,24 +1191,9 @@ namespace
             m_rejected.clear();
         }
 
-        const float addWidth = ImGui::CalcTextSize("Add").x + style.FramePadding.x * 2;
-        const float browseWidth = ImGui::CalcTextSize("Browse…").x + style.FramePadding.x * 2;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - addWidth - browseWidth - style.ItemSpacing.x * 2);
-        bool add = ImGui::InputTextWithHint("##folder", m_games.empty() ? "Add a game: the disc's contents (default.xex, common.rpf, …)" : "Add another game",
-            &m_typedFolder, ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(m_typedFolder.empty());
-        add |= ImGui::Button("Add");
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Browse…"))
-            PickFolder(true, !m_typedFolder.empty() ? m_typedFolder : m_games.empty() ? std::string() : PathString(StringPath(m_games.back().folder).parent_path()));
-        if (add && !m_typedFolder.empty())
-        {
-            m_rejected.clear();
-            AddGame(m_typedFolder);
-            m_typedFolder.clear();
-        }
+        if (!m_games.empty())
+            ImGui::Spacing();
+        DropArea();
         ImGui::EndChild();
     }
 
