@@ -105,7 +105,8 @@ on its own, for build paths that do not go through `tools/build/build.sh`.
    - `shader_cache.cpp`: those shaders recompiled to SPIR-V (XenosRecomp).
    Each step is skipped when its inputs have not changed.
 4. CMake builds the engine (`src/`) and the games' recompiled code (`recomp/`,
-   `reliberty_recomp_<id>`) for the preset, and links `reliberty-<id>` for each game.
+   `reliberty_recomp_<id>`) for the preset, and links `reliberty-<id>` for each game,
+   and the launcher, `reliberty`.
 
 ## The engine's libraries
 
@@ -113,6 +114,9 @@ on its own, for build paths that do not go through `tools/build/build.sh`.
 |---|---|---|
 | `libreliberty.a` (`reliberty_shared`) | everything in `src/` but the two folders below | once |
 | `libreliberty_game.a` (`reliberty_game_<id>`) | `src/hooks/`, `src/patches/` | once per game |
+
+The launcher, `reliberty` (`src/launcher/`, target `reliberty-launcher`), is a program of its own linked with
+`libreliberty.a` only ([launcher.md](launcher.md)).
 
 `src/hooks/` holds the hooks on guest functions that the kernel, file, GPU and thread code need and
 `g_game` (`src/game_info.h`): the constants the shared code needs from its game, such as the range

@@ -3,7 +3,10 @@
 # the desktop, no sound), takes a screenshot after <seconds> and stops.
 #
 # Usage: test/desktop/run-headless.sh <seconds> <screenshot.ppm> [ENV=VALUE ...]
-#   GAME=<id>          gta4-us (default) or eflc-us
+#   GAME=<id>          gta4-us (default) or eflc-us, or launcher: the launcher with the games named in
+#                      INSTALLED="gta4-us eflc-us" (default: all that are built) beside it, each found
+#                      through its gamefiles-<id>. <name>=<id> installs a build under another name
+#                      (INSTALLED="gta4-us gta4-eu=gta4-us")
 #   BIN=<binary>       default: build/linux-x64-dev/dist/reliberty-$GAME. A Windows build (*.exe) runs
 #                      under Wine, in the same private session, with a prefix of its own
 #                      (build/run-x64/wine) and tools/wine/alias.c preloaded (docs/building.md)
@@ -15,6 +18,9 @@
 #                      profile_settings-eflc.bin, which may be missing), default test/profile;
 #                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
 #   SIZE=<w>x<h>       screen size, default 1280x720
+#   ARGS="..."         more options for the game (ARGS="--episode tlad")
+#   RUN_NAME=<name>    a run directory of its own, build/run-<name>, so that a few runs with
+#                      different names can go at the same time
 #   INTRO=1            keep the legal screen and logos (the build runs with --skip-intro otherwise)
 #
 # The game runs in build/run-x64/ (portable mode) with a copy of the profile, so your own
@@ -47,18 +53,33 @@ if [ -z "${RELIBERTY_TEST_SESSION:-}" ]; then
 fi
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
 GAME_ID="${GAME:-gta4-us}"
-BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty-$GAME_ID}"
-RUN="$ROOT/build/run-x64"
+DIST="$ROOT/build/linux-x64-dev/dist"
+[ "$GAME_ID" = launcher ] && BIN="${BIN:-$DIST/reliberty}"
+BIN="${BIN:-$DIST/reliberty-$GAME_ID}"
+EXT=""; case "$BIN" in *.exe) EXT=.exe ;; esac
+[ "$GAME_ID" != launcher ] || DIST="$(dirname "$(realpath "$BIN")")"
+RUN="$ROOT/build/run-${RUN_NAME:-x64}"
 LOG="$RUN/reliberty.log"
 
 # Every name the games go by: reliberty (before they had their ids) and reliberty-<id>, which the
 # kernel cuts to 15 characters ("reliberty-gta4-"). Not reliberty-builder.
 GAMES='reliberty(\.exe)?|reliberty-(gta4|eflc)-.*'
-if pgrep -x "$GAMES" >/dev/null && [ "${FORCE:-0}" != 1 ]; then
-    echo "reliberty is already running (yours?); not touching it. FORCE=1 stops it." >&2
-    exit 1
+if [ -n "${RUN_NAME:-}" ]; then
+    # Beside other named runs of this checkout, but not beside anything else.
+    for pid in $(pgrep -x "$GAMES"); do
+        case "$(readlink "/proc/$pid/exe")" in
+            "$RUN"/*) echo "the run $RUN_NAME is still going." >&2; exit 1 ;;
+            "$ROOT"/build/run-*) ;;
+            *) echo "reliberty is already running (yours?); not touching it." >&2; exit 1 ;;
+        esac
+    done
+else
+    if pgrep -x "$GAMES" >/dev/null && [ "${FORCE:-0}" != 1 ]; then
+        echo "reliberty is already running (yours?); not touching it. FORCE=1 stops it." >&2
+        exit 1
+    fi
+    pkill -9 -x "$GAMES" 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
 fi
-pkill -9 -x "$GAMES" 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
 mkdir -p "$RUN"
 EXE="$(basename "$BIN")"
 GAME_CMD=("./$EXE")
@@ -68,9 +89,19 @@ case "$BIN" in
         [ "$RUN/libreliberty_alias.so" -nt "$ROOT/tools/wine/alias.c" ] ||
             gcc -shared -fPIC -O2 -o "$RUN/libreliberty_alias.so" "$ROOT/tools/wine/alias.c" || exit 1
         export WINEPREFIX="$RUN/wine" WINEDEBUG=-all
-        GAME_CMD=(env LD_PRELOAD="$RUN/libreliberty_alias.so" wine "./$EXE") ;;
+        # setarch -R: the address alias.c publishes must also hold in a game the launcher starts.
+        GAME_CMD=(env LD_PRELOAD="$RUN/libreliberty_alias.so" setarch -R wine "./$EXE") ;;
     *) cp "$BIN" "$RUN/$EXE" ;;
 esac
+if [ "$GAME_ID" = launcher ]; then
+    rm -f "$RUN"/reliberty-* "$RUN"/gamefiles*
+    for game in ${INSTALLED-$(cd "$DIST" && ls reliberty-*-* | sed 's/^reliberty-//; s/\.exe$//')}; do
+        built="${game#*=}" name="${game%%=*}"
+        # Not links: a game keeps its settings beside its real file.
+        cp --reflink=auto "$DIST/reliberty-$built$EXT" "$RUN/reliberty-$name$EXT"
+        ln -s "$(realpath "$DIST/gamefiles-$built")" "$RUN/gamefiles-$name"
+    done
+fi
 touch "$RUN/portable.txt"
 PROFILE="${PROFILE:-$ROOT/test/profile}"
 SUFFIX=""; case "$GAME_ID" in eflc-*) SUFFIX=-eflc ;; esac
@@ -95,6 +126,7 @@ if [ -z "${RELIBERTY_GAMEFILES:-}" ]; then
     RELIBERTY_GAMEFILES="$ROOT/gamefiles-$GAME_ID"
     [ -e "$RELIBERTY_GAMEFILES/default.xex" ] || RELIBERTY_GAMEFILES="$ROOT/gamefiles"
 fi
+[ "$GAME_ID" != launcher ] || RELIBERTY_GAMEFILES="" # each game its own
 
 cd "$RUN"
 SIZE="${SIZE:-1280x720}"
@@ -107,7 +139,7 @@ sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \
     RELIBERTY_GAMEFILES="$RELIBERTY_GAMEFILES" \
     RELIBERTY_LOCATIONS="${RELIBERTY_LOCATIONS:-$ROOT/test/locations.txt}" \
-    "${REPLAY_ENV[@]}" "$@" "${GAME_CMD[@]}" $([ "${INTRO:-0}" = 1 ] || echo --skip-intro) > "$LOG" 2>&1 &
+    "${REPLAY_ENV[@]}" "$@" "${GAME_CMD[@]}" $([ "${INTRO:-0}" = 1 ] || echo --skip-intro) ${ARGS:-} > "$LOG" 2>&1 &
 GAME=$!
 sleep "$SECS"
 eval "${PRESHOT:-true}"

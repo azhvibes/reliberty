@@ -29,7 +29,7 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include "xam.h"
 #include "xdm.h"
 #include <user/config.h>
-#include <ui/settings_menu.h>
+#include <ui/settings_host.h>
 #include <hid/hid.h>
 #include <user/paths.h>
 #include <os/logger.h>
@@ -118,7 +118,7 @@ static void PumpSdlEventsOnMainThread(bool everyCall)
             hid::AddLookDelta(s_sim * std::chrono::duration<float>(now - s_last).count(), 0.0f);
             s_last = now;
         }
-        SettingsMenu::ApplyOnMainThread();
+        SettingsHost::ApplyOnMainThread();
     }
 }
 

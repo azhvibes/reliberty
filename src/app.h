@@ -8,6 +8,7 @@ class App
 public:
     static inline bool s_isInit;
     static inline bool s_isSkipIntro; // --skip-intro: no legal screen and logos at boot (kernel/io/rpf_overlay.cpp)
+    static inline int s_episode; // Episodes from Liberty City: 1 The Lost and Damned, 2 The Ballad of Gay Tony, 0 not chosen yet (--episode)
     static inline bool s_isMissingDLC;
     static inline bool s_isLoading;
     static inline bool s_isSaving;

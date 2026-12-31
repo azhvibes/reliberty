@@ -26,7 +26,11 @@ REPLAY=walk-out2 test/desktop/run-headless.sh 22 build/corridor.ppm
 ```
 
 `GAME=eflc-us` runs Episodes from Liberty City instead of GTA IV (`GAME=gta4-us`, the default):
-its binary `reliberty-eflc-us`, its game files and its saves.
+its binary `reliberty-eflc-us`, its game files and its saves. `ARGS="--episode tbogt"` adds options.
+`GAME=launcher` runs the launcher with the games that are built installed beside it.
+
+`RUN_NAME=<name>` gives a run a directory of its own (`build/run-<name>`), so a few runs with different
+names can go at the same time.
 
 Runs the build in a virtual KWin Wayland session (no window, no sound) in `build/run-x64/`, in
 portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.

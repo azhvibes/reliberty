@@ -50,10 +50,16 @@ Known limits:
 - Native gyro aiming for controllers with a gyro (DualSense, DualShock 4, Switch Pro, ...), with the
   stick for big turns; the sniper scope's mouse and gyro sensitivity follow the zoom.
 
+**Launcher**
+
+- [One window for all installed games](docs/launcher.md): GTA IV, The Lost and Damned and The Ballad of
+  Gay Tony, each started directly. With one game installed it stays out of the way.
+
 **In the game**
 
-- **Pause > Game > PC settings**: a full-screen menu for everything above (tabs Graphics, Keymap,
-  Mouse & gyro, Extras), usable with a pad, keyboard or mouse. Changes apply at once and are saved.
+- **PC settings**, in the launcher and under **Pause > Game**: a full-screen menu for everything above
+  (tabs Graphics, Keyboard, Mouse & gyro, General), usable with a pad, keyboard or mouse. Changes apply
+  at once and are saved, for all games or only for the one being played.
 - **Pause > Game > Exit to Linux / Windows**; closing the window or SIGTERM exit just as cleanly, and
   a save being written is allowed to finish first.
 - Skip the legal screen and logos at boot (about 16 s faster to the game).
@@ -94,8 +100,8 @@ GPU. The command line does the same: `reliberty-builder-….AppImage --cli`, or 
 `reliberty-builder-cli.exe` in the unpacked folder. Details:
 [docs/builder.md](docs/builder.md).
 
-Every game gets its own executable in the install folder, `reliberty-gta4-us` and
-`reliberty-eflc-us`. Updating an older install: see
+The install folder has the launcher, `reliberty`, and an executable per game, `reliberty-gta4-us` and
+`reliberty-eflc-us`, which also start by themselves. Updating an older install: see
 [docs/builder.md](docs/builder.md#updating-an-older-install).
 
 The built game contains code recompiled from your `default.xex`, so it is for you only: don't
@@ -116,15 +122,16 @@ tools/build/build.sh linux-x64-prod
 | `linux-x64-prod`, `linux-arm64-prod`, `windows-x64-prod` | playing: optimised, debug tools compiled out |
 | `linux-x64-dev`, `linux-arm64-dev`, `windows-x64-dev` | development: debug info, traces, captures, live switches |
 
-The games are `build/<preset>/dist/reliberty-<game>` (`.exe` for Windows). `--bundle` builds an
+The games are `build/<preset>/dist/reliberty-<game>` (`.exe` for Windows), the launcher `reliberty`. `--bundle` builds an
 engine bundle for reliberty-builder instead. See [docs/building.md](docs/building.md).
 
 ## Running
 
 The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, then
 `gamefiles-<game>/` and `gamefiles/` next to the executable and in the saves folder
-([details](gamefiles/README.md)). Settings are shared by the games; Episodes from Liberty City keeps
-its saves in `save-eflc/` instead of `save/`.
+([details](gamefiles/README.md)). Settings are shared by the games, except those a game was given of its
+own (`config-<game>.toml` next to `config.toml`). Episodes from Liberty City keeps its saves in
+`save-eflc/` instead of `save/`.
 
 | | Linux | Windows |
 |---|---|---|
@@ -133,8 +140,10 @@ its saves in `save-eflc/` instead of `save/`.
 
 A `portable.txt` next to the executable keeps both in that folder instead.
 
-`--skip-intro` (or **Skip intro** in PC settings > Extras, `SkipIntro = true` under `[System]`)
-goes straight from the start to loading the save.
+`--skip-intro` (or **Skip intro** in PC settings > General, `SkipIntro = true` under `[System]`)
+goes straight from the start to loading the save. `--episode tlad` or `--episode tbogt` starts
+`reliberty-eflc-us` with that episode's latest save, or a new game, without asking for the episode; the
+launcher does this.
 
 Most settings are in the PC settings menu. A few more are only in `config.toml`:
 
@@ -151,7 +160,7 @@ Most settings are in the PC settings menu. A few more are only in `config.toml`:
 ## Cheats menu
 
 An optional menu for testing and for fun, drawn over the game. It is off by default: turn it on
-in **PC settings > Extras** (or `CheatsMenu = true` under `[Cheats]`). Then **F5** (changeable in the
+in **PC settings > General** (or `CheatsMenu = true` under `[Cheats]`). Then **F5** (changeable in the
 same place) opens and closes it during play. While it is open the game keeps running but gets no
 input: the menu takes the mouse, keyboard (arrows, Enter, Esc) and pad (D-pad or left stick, A to
 select, LB/RB for the tabs, B or Back to close).
@@ -176,6 +185,7 @@ view angle. To report a problem at a place, quote the bookmark's line.
 |---|---|
 | [docs/building.md](docs/building.md) | toolchain, presets, containers, what the build generates |
 | [docs/builder.md](docs/builder.md) | engine bundles and reliberty-builder |
+| [docs/launcher.md](docs/launcher.md) | the launcher, settings per game |
 | [docs/episodes.md](docs/episodes.md) | Episodes from Liberty City: what differs from GTA IV |
 | [docs/debugging.md](docs/debugging.md) | debug switches, live triggers, captures, frame dumps |
 | [docs/engine-notes.md](docs/engine-notes.md) | what was found inside the game and the console, and why the code looks the way it does |

@@ -30,9 +30,12 @@ Third-party components (git submodules, under their own licenses):
 
 Vendored files (under their own licenses):
   src/gpu/renderdoc_app.h                 MIT, Baldur Karlsson (RenderDoc in-application API header)
+  src/res/fonts/LiberationSans-*.ttf      SIL Open Font License 1.1, Red Hat and Google (the menus' font;
+                                          src/res/fonts/LICENSE-Liberation.txt)
   tools/builder/gui/nanosvg               zlib, Mikko Mononen (SVG parser and rasterizer for the builder)
 
 Compiled in from submodules:
   tiny-AES-c (tools/XenonRecomp/thirdparty)          public domain (Unlicense), kokke; RPF decryption
   Roboto Medium (thirdparty/imgui/misc/fonts)        Apache-2.0, Christian Robertson / Google; the
-                                                     font of the game's menus and of reliberty-builder
+                                                     font of the cheats menu and of reliberty-builder
+  libmspack (tools/XenonRecomp/thirdparty)           LGPL-2.1, Stuart Caie; LZX decompression

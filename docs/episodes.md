@@ -93,6 +93,20 @@ Shaders are in `common.rpf` and in `update/shaders/fxl_final`; the build takes b
 
 The disc has GTA IV's title ID (545407F2); the media ID in `default.xex`'s header tells them apart.
 
+## Starting an episode
+
+`--episode tlad` or `--episode tbogt` (also `1`, `2`) starts an episode without the selection screen; the
+launcher uses it for its two entries. The selection is a state of the start-up state machine
+`sub_82142260` (state in r29, its loop at `0x821422D0`): state 3 shows the screen and stores the choice,
+state 4 loads the newest save of that episode (`sub_82A93154`), or starts a new game when it has none. A
+hook at `0x82142390` stores the choice itself and goes on with state 4, once: after "New game" or a
+failed load the screen comes up as on the console (`src/patches/eflc_episode.cpp`).
+
+`sub_82141F50(episode)` runs when an episode starts, new or from a save. From there PC settings takes the
+episode's own settings (`config-tlad-us.toml`, `config-tbogt-us.toml`) and colours.
+
+Saves of both are together in `save-eflc/`; their names begin with `TLAD` or `TBoGT`.
+
 ## Testing without a save
 
 A new game starts from the episode selection. With the debug switches of `debugging.md`:

@@ -9,6 +9,7 @@ struct KnownGame
     const char* id;
     const char* title;
     uint32_t mediaId;
+    uint32_t imageSize;
 };
 
 inline constexpr KnownGame kKnownGames[] = {

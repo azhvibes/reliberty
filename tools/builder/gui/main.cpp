@@ -92,9 +92,9 @@ namespace
 
     // The game before there were several (GTA IV); an upgrade leaves it alone.
 #ifdef _WIN32
-    constexpr const char* kOldGameExe = "reliberty.exe";
+    constexpr const char* kLauncherExe = "reliberty.exe";
 #else
-    constexpr const char* kOldGameExe = "reliberty";
+    constexpr const char* kLauncherExe = "reliberty";
 #endif
 
     std::string PathString(const fs::path& path)
@@ -240,6 +240,7 @@ namespace
         uint64_t available = 0;
         std::set<std::string> builds;          // reliberty executables already there
         std::vector<std::string> gameFiles;    // games whose files are there already (Builder::InstalledGameFiles)
+        bool oldGame = false;                  // reliberty there is GTA IV from an older version, not the launcher
         bool otherFiles = false;               // the folder has other files in it
     };
 
@@ -319,6 +320,7 @@ namespace
         StepInfo{ Builder::Step::Compile, "Compile", 62 },
         StepInfo{ Builder::Step::Link, "Link", 9 },
         StepInfo{ Builder::Step::PlaceGameFiles, "Place the game files", 2 },
+        StepInfo{ Builder::Step::InstallLauncher, "Install the launcher", 1 },
         StepInfo{ Builder::Step::CleanUp, "Clean up", 1 },
     };
 
@@ -471,7 +473,9 @@ namespace
                       for (const auto& entry : fs::directory_iterator(path, ec))
                       {
                           const std::string name = PathString(entry.path().filename());
-                          if (name == kOldGameExe || name.rfind("reliberty-", 0) == 0)
+                          if (name == kLauncherExe)
+                              check.oldGame = !Builder::IsLauncher(entry.path());
+                          if (name == kLauncherExe || name.rfind("reliberty-", 0) == 0)
                               check.builds.insert(name);
                           else if (name != ".reliberty-build" && name != "gamefiles" && name != "gamefiles.partial" && name.rfind("gamefiles-", 0) != 0)
                               check.otherFiles = true;
@@ -1306,9 +1310,11 @@ namespace
             }
             if (!replaced.empty())
                 StatusLine(2, "Existing " + replaced + " will be replaced");
-            if (space->builds.count(kOldGameExe) != 0)
-                StatusLine(2, std::string("The older ") + kOldGameExe + " in this folder stays as it is",
-                    "The new version has a name of its own for each game, such as " + Builder::ExecutableName("gta4-us") + ".");
+            if (space->oldGame)
+                StatusLine(2, std::string("The older ") + kLauncherExe + " in this folder is Grand Theft Auto IV",
+                    std::any_of(m_games.begin(), m_games.end(), [](const auto& entry) { return entry.game.id == "gta4-us"; })
+                        ? "The new build replaces it, and " + std::string(kLauncherExe) + " becomes the launcher for all games."
+                        : "It becomes " + Builder::ExecutableName("gta4-us") + ", and " + kLauncherExe + " the launcher for all games.");
             if (space->builds.empty() && space->otherFiles)
                 StatusLine(2, "The install folder has other files in it");
         }
@@ -1430,7 +1436,7 @@ namespace
 
         for (const StepInfo& step : kSteps)
         {
-            if (step.id == Builder::Step::CleanUp && progress.gameIndex + 1 < games)
+            if (int(step.id) >= int(Builder::Step::InstallLauncher) && progress.gameIndex + 1 < games)
                 continue; // once, after the last game
             std::string label = step.label;
             if (step.id == Builder::Step::PlaceGameFiles)
@@ -1499,25 +1505,11 @@ namespace
         ImGui::BeginChild("games", ImVec2(-1, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
         for (const auto& game : m_result.games)
         {
-            const std::string name = Builder::ExecutableName(game.id);
-            ImGui::PushID(game.id.c_str());
-            const float top = ImGui::GetCursorPosY();
             ImGui::TextUnformatted(GameName(game).c_str());
-            ImGui::TextDisabled("%s", name.c_str());
-            const ImVec2 next = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - buttonSize.x, top + (next.y - ImGui::GetStyle().ItemSpacing.y - top - buttonSize.y) * 0.5f));
-            if (PrimaryButton("Play", buttonSize))
-            {
-                const fs::path exe = fs::absolute(m_builtOutput) / name;
-                if (Builder::StartDetached(exe, exe.parent_path()))
-                    m_quit = true;
-                else
-                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty builder", ("Could not start " + PathString(exe)).c_str(), m_window);
-            }
-            ImGui::SetCursorPos(next);
-            ImGui::PopID();
+            ImGui::TextDisabled("%s", Builder::ExecutableName(game.id).c_str());
         }
         ImGui::EndChild();
+        ImGui::TextDisabled("Start %s to play: it lists all the games in the folder.", kLauncherExe);
         for (const auto& note : m_result.notes)
             StatusLine(2, note);
 
@@ -1533,9 +1525,18 @@ namespace
             ImGui::SetCursorPosY(bottom);
         if (ImGui::Button("Back", buttonSize))
             m_screen = Screen::Setup;
-        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttonSize.x);
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttonSize.x * 2 - ImGui::GetStyle().ItemSpacing.x);
         if (ImGui::Button("Open folder", buttonSize))
             OpenFolder(m_builtOutput);
+        ImGui::SameLine();
+        if (PrimaryButton("Play", buttonSize))
+        {
+            const fs::path exe = fs::absolute(m_builtOutput) / kLauncherExe;
+            if (Builder::StartDetached(exe, exe.parent_path()))
+                m_quit = true;
+            else
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty builder", ("Could not start " + PathString(exe)).c_str(), m_window);
+        }
     }
 
     void App::FailedScreen()

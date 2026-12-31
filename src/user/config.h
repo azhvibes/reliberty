@@ -18,13 +18,20 @@ public:
     virtual const void* GetValue() const = 0;
     virtual std::string GetValueLocalised(ELanguage language) const = 0;
     virtual std::string GetValueDescription(ELanguage language) const = 0;
-    virtual std::string GetDefinition(bool withSection = false) const = 0;
-    virtual std::string ToString(bool strWithQuotes = true) const = 0;
+    // shared: the value for all games instead of the one in effect (IsGameOnly).
+    virtual std::string GetDefinition(bool withSection = false, bool shared = false) const = 0;
+    virtual std::string ToString(bool strWithQuotes = true, bool shared = false) const = 0;
     virtual void GetLocaleStrings(std::vector<std::string_view>& localeStrings) const = 0;
     virtual void SnapToNearestAccessibleValue(bool searchUp) = 0;
     virtual bool RequiresRestart() = 0;
     virtual void UpdateStore() = 0;
     virtual bool IsValueChanged() = 0;
+    // A value for the game being played only (Config::SetGame). Turned on, it starts as a copy of the
+    // shared value; turned off, the shared value is in effect again.
+    virtual bool IsGameOnly() const = 0;
+    virtual void SetGameOnly(bool gameOnly) = 0;
+    // Takes the value, for this game only, if the game's own file has it.
+    virtual void ReadGameValue(toml::v3::ex::parse_result& toml) = 0;
 };
 
 #define CONFIG_LOCALE            std::unordered_map<ELanguage, std::tuple<std::string, std::string>>
@@ -71,6 +78,13 @@ enum class ETripleBuffering : uint32_t
     Off
 };
 
+// When reliberty (the launcher) shows its menu instead of starting the game right away.
+enum class EShowLauncher : uint32_t
+{
+    SeveralGames,
+    Always
+};
+
 static constexpr int32_t FPS_MIN = 15;
 static constexpr int32_t FPS_MAX = 60;
 
@@ -78,6 +92,8 @@ template<typename T, bool isHidden = false>
 class ConfigDef final : public IConfigDef
 {
     T m_storedValue{};
+    T m_sharedValue{};    // while m_isGameOnly
+    bool m_isGameOnly{};
 
 public:
     std::string Section{};
@@ -123,13 +139,16 @@ public:
     const void* GetValue() const override;
     std::string GetValueLocalised(ELanguage language) const override;
     std::string GetValueDescription(ELanguage language) const override;
-    std::string GetDefinition(bool withSection = false) const override;
-    std::string ToString(bool strWithQuotes = true) const override;
+    std::string GetDefinition(bool withSection = false, bool shared = false) const override;
+    std::string ToString(bool strWithQuotes = true, bool shared = false) const override;
     void GetLocaleStrings(std::vector<std::string_view>& localeStrings) const override;
     void SnapToNearestAccessibleValue(bool searchUp) override;
     bool RequiresRestart() override;
     void UpdateStore() override;
     bool IsValueChanged() override;
+    bool IsGameOnly() const override;
+    void SetGameOnly(bool gameOnly) override;
+    void ReadGameValue(toml::v3::ex::parse_result& toml) override;
 
     operator T() const
     {
@@ -156,12 +175,14 @@ class Config
 public:
     #include "config_def.h"
 
-    static inline bool s_isCallbacksCreated;
-
     static std::filesystem::path GetConfigPath();
 
-    static void CreateCallbacks();
+    // config.toml holds the settings of all games; config-<game>.toml those a game has of its own.
     static void Load();
     static void Save();
 
+    // The game whose own settings are in effect (PlayedGame::key), or none (empty). Replaces the
+    // previous game's; Load must have run.
+    static void SetGame(const std::string& key);
+    static const std::string& GetGame();
 };

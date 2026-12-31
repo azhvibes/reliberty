@@ -5,8 +5,6 @@
 
 std::filesystem::path g_executableRoot = os::process::GetExecutableRoot();
 
-static std::filesystem::path g_gameFilesOverride;
-
 bool CheckPortable()
 {
     return std::filesystem::exists(g_executableRoot / "portable.txt");
@@ -71,11 +69,6 @@ const std::filesystem::path& GetUserPath()
     return path;
 }
 
-void SetGameFilesOverride(const std::filesystem::path& path)
-{
-    g_gameFilesOverride = path;
-}
-
 namespace
 {
     struct GameFilesCandidate
@@ -85,28 +78,28 @@ namespace
         bool plainName; // gamefiles, without the game's id
     };
 
-    std::vector<GameFilesCandidate> GameFilesCandidates()
+    std::vector<GameFilesCandidate> GameFilesCandidates(std::string_view id, const std::filesystem::path& chosen)
     {
         std::vector<GameFilesCandidate> candidates;
-        if (!g_gameFilesOverride.empty())
-            candidates.push_back({ g_gameFilesOverride, true, false });
+        if (!chosen.empty())
+            candidates.push_back({ chosen, true, false });
         if (const char* value = getenv("RELIBERTY_GAMEFILES"); value != nullptr && value[0] != '\0')
             candidates.push_back({ value, true, false });
         for (const auto& folder : { g_executableRoot, DataDirectory() })
         {
-            candidates.push_back({ folder / (std::string("gamefiles-") + g_game.id), false, false });
+            candidates.push_back({ folder / ("gamefiles-" + std::string(id)), false, false });
             candidates.push_back({ folder / "gamefiles", false, true });
         }
         return candidates;
     }
 
-    // Why the default.xex is not the game this executable was made from; empty if it is.
-    std::string WrongGame(const std::filesystem::path& xex, bool exactly)
+    // Why the default.xex is not that game; empty if it is.
+    std::string WrongGame(const std::filesystem::path& xex, uint32_t mediaId, uint32_t imageSize, bool exactly)
     {
         const auto identity = XexIdentity::Read(xex);
         if (!identity)
             return "its default.xex is not an Xbox 360 executable";
-        if (identity->mediaId == g_game.mediaId)
+        if (identity->mediaId == mediaId)
             return {};
         for (const KnownGame& game : kKnownGames)
         {
@@ -114,59 +107,39 @@ namespace
                 return std::string("it holds ") + game.title + " (" + game.id + ")";
         }
         // Another version of the game, which reliberty-builder --any-game-version may have been given.
-        if (!exactly && identity->imageSize == g_game.imageSize)
+        if (!exactly && identity->imageSize == imageSize)
             return {};
         char text[96];
         snprintf(text, sizeof(text), "it holds another game or version (title %08X, media %08X)", identity->titleId, identity->mediaId);
         return text;
     }
-
-    struct GameFilesSearch
-    {
-        std::filesystem::path found;
-        std::vector<std::string> notes;
-    };
-
-    const GameFilesSearch& SearchGameFiles()
-    {
-        static const GameFilesSearch search = []
-        {
-            GameFilesSearch result;
-            std::error_code ec;
-            for (const auto& candidate : GameFilesCandidates())
-            {
-                if (!std::filesystem::exists(candidate.path / "default.xex", ec))
-                    continue;
-                const std::string wrong = WrongGame(candidate.path / "default.xex", candidate.plainName);
-                if (wrong.empty())
-                {
-                    result.found = std::filesystem::canonical(candidate.path, ec);
-                    break;
-                }
-                result.notes.push_back(candidate.path.string() + ": " + wrong);
-                if (candidate.chosen)
-                    break;
-            }
-            return result;
-        }();
-        return search;
-    }
 }
 
-std::vector<std::filesystem::path> GetGameFilesSearchPaths()
+std::vector<std::filesystem::path> GameFilesFolders(std::string_view id, const std::filesystem::path& chosen)
 {
     std::vector<std::filesystem::path> paths;
-    for (const auto& candidate : GameFilesCandidates())
+    for (const auto& candidate : GameFilesCandidates(id, chosen))
         paths.push_back(candidate.path);
     return paths;
 }
 
-const std::filesystem::path& GetGameFilesPath()
+GameFilesSearch FindGameFiles(std::string_view id, uint32_t mediaId, uint32_t imageSize, const std::filesystem::path& chosen)
 {
-    return SearchGameFiles().found;
-}
-
-const std::vector<std::string>& GetGameFilesNotes()
-{
-    return SearchGameFiles().notes;
+    GameFilesSearch result;
+    std::error_code ec;
+    for (const auto& candidate : GameFilesCandidates(id, chosen))
+    {
+        if (!std::filesystem::exists(candidate.path / "default.xex", ec))
+            continue;
+        const std::string wrong = WrongGame(candidate.path / "default.xex", mediaId, imageSize, candidate.plainName);
+        if (wrong.empty())
+        {
+            result.found = std::filesystem::canonical(candidate.path, ec);
+            break;
+        }
+        result.notes.push_back(candidate.path.string() + ": " + wrong);
+        if (candidate.chosen)
+            break;
+    }
+    return result;
 }

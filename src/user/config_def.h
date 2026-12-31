@@ -7,6 +7,10 @@ CONFIG_DEFINE("System", bool, ShowConsole, false, false);
 // for launchers where passing arguments is awkward.
 CONFIG_DEFINE("System", bool, SkipIntro, false, true);
 
+// The launcher (src/launcher/). LastPlayed: PlayedGame::key, written by the game when it starts.
+CONFIG_DEFINE_ENUM("Launcher", EShowLauncher, ShowLauncher, EShowLauncher::SeveralGames, false);
+CONFIG_DEFINE("Launcher", std::string, LastPlayed, "", false);
+
 CONFIG_DEFINE_LOCALISED("Input", bool, AllowBackgroundInput, false, false);
 
 // Keyboard and mouse (patches/gta4_controls.cpp): mouse look turns the camera 1:1 (sensitivity 0..10,
@@ -97,8 +101,8 @@ CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
 CONFIG_DEFINE("Cheats", bool, CheatsMenu, false, false);
 CONFIG_DEFINE("Cheats", std::string, CheatsMenuKey, "F5", false);
 
-// The ImGui menus (PC settings, cheats; ui/imgui_menu.h): MenuScale multiplies their size (0.5-2;
-// the text is 2.2% of the screen height at 1): raise it on small handheld screens, e.g. 1.25.
+// The menus (launcher, PC settings, cheats; ui/menu_kit.h, ui/imgui_menu.h): MenuScale multiplies
+// their size (0.5-2). Raise it on small handheld screens, e.g. 1.25.
 CONFIG_DEFINE("Interface", float, MenuScale, 1.0f, false);
 
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
