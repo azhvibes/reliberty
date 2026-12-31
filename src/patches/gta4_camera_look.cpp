@@ -132,9 +132,12 @@ void GTA4_SetFollowCameraAngles(float heading, float pitch)
     g_setUntil = std::chrono::steady_clock::now() + kSetFor;
 }
 
+extern std::atomic<bool> g_gameplayShown; // kernel/xam.cpp
+
 void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PPCRegister& f31)
 {
     g_lastCameraUpdateNs = NowNs();
+    g_gameplayShown.store(true, std::memory_order_relaxed);
 
     float yaw, pitch;
     const bool took = hid::TakeLookDelta(yaw, pitch);

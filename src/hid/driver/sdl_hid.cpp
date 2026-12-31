@@ -460,7 +460,7 @@ uint32_t hid::GetCapabilities(uint32_t dwUserIndex, XAMINPUT_CAPABILITIES* pCaps
     return ERROR_SUCCESS;
 }
 
-extern std::atomic<int64_t> g_gameplayStartNs; // kernel/xam.cpp
+extern std::atomic<bool> g_gameplayShown; // kernel/xam.cpp
 
 static void UpdateSensors()
 {
@@ -488,8 +488,11 @@ void hid::UpdateMouseCapture()
         return;
 
     const bool capture = Config::MouseLook && GameWindow::s_isFocused &&
-        g_gameplayStartNs.load(std::memory_order_relaxed) != 0 && !GTA4Controls::IsPauseMenuActive() &&
+        g_gameplayShown.load(std::memory_order_relaxed) && !GTA4Controls::IsPauseMenuActive() &&
         !ImGuiMenu::AnyOpen();
     if (SDL_GetWindowRelativeMouseMode(GameWindow::s_pWindow) != capture)
+    {
         SDL_SetWindowRelativeMouseMode(GameWindow::s_pWindow, capture);
+        LOGF_UTILITY("mouse {}", capture ? "captured" : "released");
+    }
 }

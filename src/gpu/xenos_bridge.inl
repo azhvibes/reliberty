@@ -7891,11 +7891,15 @@ void Video::XenosSwap()
     {
         extern std::atomic<int64_t> g_gameplayStartNs;
         extern std::atomic<bool> g_gameplayStartArmed;
+        extern std::atomic<bool> g_gameplayShown;
         static uint64_t s_lastDraws = 0;
         static uint32_t s_busyFrames = 0;
         const uint64_t draws = XenosBridge::g_draws.load();
         s_busyFrames = draws - s_lastDraws >= 300 ? s_busyFrames + 1 : 0;
         s_lastDraws = draws;
+        // GTA IV's first ~11 frames draw as much as the world does, hence the longer run.
+        if (s_busyFrames >= 60)
+            g_gameplayShown = true;
         if (s_busyFrames >= 10 && g_gameplayStartArmed.exchange(false))
         {
             g_gameplayStartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

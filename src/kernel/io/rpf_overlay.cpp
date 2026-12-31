@@ -77,24 +77,11 @@ namespace
         if (end == std::string::npos || list == std::string::npos)
             return std::nullopt;
 
-        // Screen indices: the order of the <menu> / <menu360> entries the 360 build parses.
-        int32_t index = 0, game = -1, exit = -1, settings = -1;
-        for (size_t at = xml.find('<', list + 1); at != std::string::npos && at < xml.find("</sMenuScreen>", list); at = xml.find('<', at + 1))
-        {
-            const bool menu = xml.compare(at, 6, "<menu ") == 0 || xml.compare(at, 9, "<menu360 ") == 0;
-            if (!menu)
-                continue;
-            const size_t tagEnd = xml.find('>', at);
-            const std::string tag = xml.substr(at, tagEnd - at);
-            if (tag.find("enum=\"SCR_GAME\"") != std::string::npos)
-                game = index;
-            else if (tag.find(fmt::format("enum=\"{}\"", kExitScreen)) != std::string::npos)
-                exit = index;
-            else if (tag.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen)) != std::string::npos)
-                settings = index;
-            index++;
-        }
-        if (game < 0 || exit < 0)
+        // The screens' numbers are fixed by the executable's table of names (GTA IV 0x820A84AC, EFLC
+        // 0x820B83A4: the same for these three), not by their order in the file: the episodes' menus
+        // list more screens before the exit one.
+        constexpr int32_t game = 0, settings = 1, exit = 27;
+        if (xml.find(fmt::format("enum=\"{}\"", kExitScreen)) == std::string::npos)
             return std::nullopt;
 
         const size_t lineStart = xml.rfind('\n', end) + 1;
@@ -102,7 +89,7 @@ namespace
         // last.
         const size_t valuesEnd = xml.find("</sMenuDisplayValue>");
         const size_t screenAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen));
-        const bool pcSettings = settings >= 0 && valuesEnd != std::string::npos && screenAt != std::string::npos &&
+        const bool pcSettings = valuesEnd != std::string::npos && screenAt != std::string::npos &&
             valuesEnd < screenAt && xml.find("</menu>", screenAt) != std::string::npos;
         xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n\r\n",
             kExitLabel, kExitScreen));
@@ -331,8 +318,7 @@ namespace
                 if (const auto screens = PatchMenus(xml))
                 {
                     overlay->menu = screens;
-                    overlay->menuBegin = replace(it->second, std::vector<uint8_t>(xml.begin(), xml.end()));
-                    overlay->menuEnd = overlay->menuBegin + xml.size();
+                    replace(it->second, std::vector<uint8_t>(xml.begin(), xml.end()));
                     changed++;
                 }
             }
@@ -432,7 +418,7 @@ const RpfOverlay::Overlay* RpfOverlay::Get(const std::filesystem::path& archive)
         else if (g_game.episodeArchives && name == "dlc.rpf")
             overlay = BuildCommon(canonical, "common/");
         it = s_overlays.emplace(canonical, std::move(overlay)).first;
-        if (name == "common.rpf" && it->second != nullptr && it->second->menu)
+        if (it->second != nullptr && it->second->menu)
             g_menuScreens.store(&*it->second->menu, std::memory_order_release);
     }
     return it->second.get();
@@ -442,8 +428,6 @@ uint32_t RpfOverlay::ApplyToRead(const Overlay& overlay, uint64_t offset, uint8_
 {
     const uint64_t end = offset + length;
     const uint64_t size = overlay.Size();
-    if (overlay.menu && offset < overlay.menuEnd && end > overlay.menuBegin)
-        g_menuScreens.store(&*overlay.menu, std::memory_order_release);
     // Past the end of the real file: zeros unless a region covers it.
     if (end > overlay.originalSize && size > overlay.originalSize)
     {

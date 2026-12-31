@@ -32,9 +32,8 @@ namespace RpfOverlay
         // Byte ranges served instead of the file: the re-encrypted table of contents, changed files
         // that still fit in their slot (entries are 2 KB aligned), and the others after the end.
         std::vector<std::pair<uint64_t, std::vector<uint8_t>>> regions;
-        // The patched pause menu's screens and where it is in the archive.
+        // The patched pause menu's screens.
         std::optional<MenuScreens> menu;
-        uint64_t menuBegin = 0, menuEnd = 0;
 
         uint64_t Size() const
         {
@@ -52,7 +51,7 @@ namespace RpfOverlay
     // from the real file. Returns the number of valid bytes in `buffer`.
     uint32_t ApplyToRead(const Overlay& overlay, uint64_t offset, uint8_t* buffer, uint32_t length, uint32_t bytesRead);
 
-    // The screens of the pause menu the game read last (each episode numbers them differently).
+    // The screens of the patched pause menu, once an archive with one has been opened.
     std::optional<MenuScreens> MenuExitScreens();
 
     // "Linux", "Darwin", "FreeBSD", "Windows", ...

@@ -24,6 +24,11 @@
 
 // Set when gameplay starts after a save is loaded (see xenos_bridge.inl); used to time input recording/replay.
 std::atomic<int64_t> g_gameplayStartNs{ 0 };
+// Set while the game shows its world, of a new game as well as of a loaded save (g_gameplayStartNs is for
+// saves and tests only), until another save is loaded; the mouse is captured then
+// (hid/driver/sdl_hid.cpp). Set by the on-foot camera's first update (patches/gta4_camera_look.cpp) or,
+// for a game that starts in a vehicle, by a second of 3D frames (gpu/xenos_bridge.inl).
+std::atomic<bool> g_gameplayShown{ false };
 extern std::atomic<bool> g_xenosCaptureActive; // gpu/xenos_bridge.inl
 std::atomic<bool> g_captureRequested{ false }; // set by the capture key (ui/game_window.cpp)
 // RELIBERTY_NEW_GAME=1 arms it from the start, for test runs that begin a new game without a save.
@@ -402,6 +407,7 @@ uint32_t XamContentCreateEx(uint32_t dwUserIndex, const char* szRootName, const 
         {
             g_gameplayStartNs = 0;
             g_gameplayStartArmed = true;
+            g_gameplayShown = false;
         }
     }
 

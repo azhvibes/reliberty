@@ -69,6 +69,13 @@ Compare functions below `strict` side by side before trusting their struct offse
 | Player info: ped | +1384 | +1400 |
 | Ped: flags / vehicle | +568 / +2656 | +572 / +2688 |
 
+The mouse is captured while the game shows its world, which does not depend on a loaded save: a new game
+has none.
+
+The pause menu's screen numbers are the same as in GTA IV (name table at `0x820B83A4`; the exit screen
+is 27). They are not the order of the screens in the episodes' `frontend_menus.xml`, which list more
+of them: "Exit to Linux" compared with that order at first, and only left a black screen.
+
 Unchanged: `CControl` (action values, pad index), the follow, aim and first-person cameras' heading
 and pitch, vehicle +3904 (driver), entity +46 (model index).
 
