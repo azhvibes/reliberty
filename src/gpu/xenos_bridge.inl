@@ -1504,6 +1504,7 @@ namespace XenosBridge
     static uint32_t g_taaUnionFrames = 3;   // previous frames' 3x3 boxes in the clip box; dev: live file taa_union "<still> [<moving>]"
     static uint32_t g_taaUnionFramesMoving = 3; // the same while the camera moves (each reprojected on its own)
     static float g_taaDynamicBlend = 0.5f;  // history weight cap on characters and vehicles (< 0: off); dev: taa_dynamic
+    static float g_taaSharpen = 1.0f;       // sharpening of the shown image, not of the history (0: none); dev: taa_sharpen
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
@@ -1683,10 +1684,10 @@ namespace XenosBridge
     // out receives the rows of the inverse (checked against a shear matrix: the cofactor
     // expansion, written for column-major storage, reads back as the row-major inverse here).
     // True when the matrix is invertible.
-    static bool InvertRows(const float rows[4][4], float out[4][4])
+    static bool InvertRows(const float rows[4][4], double out[4][4])
     {
-        float inv[16], det;
-        const float* m = &rows[0][0];
+        double inv[16], det, m[16];
+        std::copy_n(&rows[0][0], 16, m);
         inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
         inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
         inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
@@ -1704,10 +1705,10 @@ namespace XenosBridge
         inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
         inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
         det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-        if (det == 0.0f)
+        if (det == 0.0)
             return false;
-        det = 1.0f / det;
-        float* o = &out[0][0];
+        det = 1.0 / det;
+        double* o = &out[0][0];
         for (uint32_t i = 0; i < 16; i++)
             o[i] = inv[i] * det;
         return true;
@@ -1735,51 +1736,49 @@ namespace XenosBridge
     // Layout of the pass's constants (SharedConstants root descriptor; see xenos_taa_ps).
     struct TaaConstants
     {
-        float invCurViewProj[16];   // +0
-        float prevViewProj[16];     // +64
-        float curXScale, curXOffset, curYScale, curYOffset; // +128
-        float curZScale, curZOffset;                        // +144
-        float clipGamma;       // +152: the variance box half-width in sigmas
-        uint32_t unionFrames;  // +156: previous frames in the clip box (0-3; camera still)
-        float prevXScale, prevXOffset, prevYScale, prevYOffset; // +160
-        float curHalfX, curHalfY, prevHalfX, prevHalfY;          // +176
-        float renderScale, historyBlend, velocityReject, flags; // +192
-        int32_t width, height;                                   // +208
-        float jitterX, jitterY; // +216: this frame's jitter, guest pixels (screen x right, y down)
-        uint32_t currentDescriptor, depthDescriptor, historyDescriptor; // +224
-        uint32_t stencilDescriptor;      // +236: stencil view of the G-buffer's depth resolve (material numbers)
-        uint32_t boxDescriptors[3];      // +240: boxes of the last three frames, newest first
-        float dynamicBlend;              // +252: history weight cap on characters and vehicles (< 0: off)
-        uint32_t unionFramesMoving;      // +256: the same while the camera moves
-        uint32_t padding[3];
-        float olderViewProj[2][16];      // +272: view-projections of the frames two and three back
+        float reproject[3][16];     // +0: this frame's clip space -> that of the frames one, two and three back
+        float curXScale, curXOffset, curYScale, curYOffset; // +192
+        float curZScale, curZOffset;                        // +208
+        float clipGamma;       // +216: the variance box half-width in sigmas
+        uint32_t unionFrames;  // +220: previous frames in the clip box (0-3; camera still)
+        float prevXScale, prevXOffset, prevYScale, prevYOffset; // +224
+        float curHalfX, curHalfY, prevHalfX, prevHalfY;          // +240
+        float renderScale, historyBlend, velocityReject, flags; // +256
+        int32_t width, height;                                   // +272
+        float jitterX, jitterY; // +280: this frame's jitter, guest pixels (screen x right, y down)
+        uint32_t currentDescriptor, depthDescriptor, historyDescriptor; // +288
+        uint32_t stencilDescriptor;      // +300: stencil view of the G-buffer's depth resolve (material numbers)
+        uint32_t boxDescriptors[3];      // +304: boxes of the last three frames, newest first
+        float dynamicBlend;              // +316: history weight cap on characters and vehicles (< 0: off)
+        uint32_t unionFramesMoving;      // +320: the same while the camera moves
+        float sharpen;                   // +324: sharpening of the output (0: none)
+        uint32_t padding[2];
     };
-    static_assert(offsetof(TaaConstants, prevViewProj) == 64);
-    static_assert(offsetof(TaaConstants, curXScale) == 128);
-    static_assert(offsetof(TaaConstants, prevXScale) == 160);
-    static_assert(offsetof(TaaConstants, curHalfX) == 176);
-    static_assert(offsetof(TaaConstants, renderScale) == 192);
-    static_assert(offsetof(TaaConstants, width) == 208);
-    static_assert(offsetof(TaaConstants, currentDescriptor) == 224);
-    static_assert(offsetof(TaaConstants, unionFramesMoving) == 256);
-    static_assert(offsetof(TaaConstants, olderViewProj) == 272);
-    static_assert(offsetof(TaaConstants, boxDescriptors) == 240);
+    static_assert(offsetof(TaaConstants, curXScale) == 192);
+    static_assert(offsetof(TaaConstants, prevXScale) == 224);
+    static_assert(offsetof(TaaConstants, curHalfX) == 240);
+    static_assert(offsetof(TaaConstants, renderScale) == 256);
+    static_assert(offsetof(TaaConstants, width) == 272);
+    static_assert(offsetof(TaaConstants, currentDescriptor) == 288);
+    static_assert(offsetof(TaaConstants, unionFramesMoving) == 320);
+    static_assert(offsetof(TaaConstants, boxDescriptors) == 304);
 
     // Dev builds, live file taa_record "<frames>": reads back the temporal AA pass's inputs (the
-    // composite, depth and stencil, the pass's constants) and its output for that many frames in a
+    // composite, depth and stencil, the pass's constants) and the new history for that many frames in a
     // row and writes them to <debug dir>/taa_record_out/<n>.{color,depth,out,const,time}, tightly packed at the
     // area's size, so resolve variants can be compared offline on the same motion.
     static std::atomic<uint32_t> g_taaRecordRequest = 0;
     struct TaaRecordFrame
     {
         std::unique_ptr<RenderBuffer> color, depth, out;
+        float invCurViewProj[16], prevViewProj[16]; // written ahead of the constants, in place of their matrices
         TaaConstants constants;
         double timeMs;
     };
     static std::vector<TaaRecordFrame> g_taaRecordFrames; // render thread
     static uint32_t g_taaRecordLeft = 0, g_taaRecordFlush = 0;
 
-    static void TaaRecord(const TaaConstants& constants, GuestTexture* current, GuestTexture* depth, GuestTexture* out, uint32_t width, uint32_t height)
+    static void TaaRecord(const TaaConstants& constants, const double inverse[4][4], const TaaView& prev, GuestTexture* current, GuestTexture* depth, GuestTexture* out, uint32_t width, uint32_t height)
     {
         if (const uint32_t request = g_taaRecordRequest.exchange(0); request != 0 && g_taaRecordLeft == 0 && g_taaRecordFlush == 0)
             g_taaRecordLeft = request;
@@ -1805,7 +1804,11 @@ namespace XenosBridge
                 write("color", frame.color->map(), pixels * 8); frame.color->unmap();
                 write("depth", frame.depth->map(), pixels * 8); frame.depth->unmap();
                 write("out", frame.out->map(), pixels * 8); frame.out->unmap();
-                write("const", &frame.constants, sizeof(TaaConstants));
+                std::vector<uint8_t> matrices(sizeof(frame.invCurViewProj) + sizeof(frame.prevViewProj) + sizeof(TaaConstants) - sizeof(TaaConstants::reproject));
+                memcpy(matrices.data(), frame.invCurViewProj, sizeof(frame.invCurViewProj));
+                memcpy(matrices.data() + 64, frame.prevViewProj, sizeof(frame.prevViewProj));
+                memcpy(matrices.data() + 128, &frame.constants.curXScale, matrices.size() - 128);
+                write("const", matrices.data(), matrices.size());
                 write("time", &frame.timeMs, sizeof(double));
             }
             LOGF_IMPL(Utility, "Xenos", "taa_record: {} frames written", g_taaRecordFrames.size());
@@ -1867,6 +1870,8 @@ namespace XenosBridge
 
         TaaRecordFrame frame;
         frame.constants = constants;
+        std::copy_n(&inverse[0][0], 16, frame.invCurViewProj);
+        memcpy(frame.prevViewProj, prev.rows, sizeof(frame.prevViewProj));
         frame.timeMs = double(SDL_GetTicksNS()) / 1e6;
         const auto read = [&](GuestTexture* texture)
         {
@@ -1895,7 +1900,8 @@ namespace XenosBridge
         // The matrices must be invertible before anything is drawn (a degenerate view would leave
         // the pass half-recorded otherwise).
         TaaConstants constants = {};
-        if (!InvertRows(args.cur.rows, *reinterpret_cast<float(*)[4][4]>(constants.invCurViewProj)))
+        double inverse[4][4];
+        if (!InvertRows(args.cur.rows, inverse))
             return;
 
         // Per target format (the composite draws into R16G16B16A16_FLOAT; the history and the
@@ -2041,7 +2047,6 @@ namespace XenosBridge
         commandList->drawInstanced(6, 1, 0, 0);
         ProfileDraw("taa", "snapshot", 6);
 
-        memcpy(constants.prevViewProj, args.prev.rows, sizeof(constants.prevViewProj));
         constants.curXScale = args.cur.xScale; constants.curXOffset = args.cur.xOffset;
         constants.curYScale = args.cur.yScale; constants.curYOffset = args.cur.yOffset;
         constants.curZScale = args.cur.zScale; constants.curZOffset = args.cur.zOffset;
@@ -2058,9 +2063,20 @@ namespace XenosBridge
         // The matrices of the boxes: slot k of the ring was drawn with s_boxViews[k].
         static float s_boxViews[TAA_BOX_RING][16];
         memcpy(s_boxViews[boxIndex], args.cur.rows, sizeof(s_boxViews[boxIndex]));
-        for (uint32_t i = 0; i < 2; i++)
-            memcpy(constants.olderViewProj[i], s_boxViews[(boxIndex + TAA_BOX_RING - 2 - i) % TAA_BOX_RING], sizeof(constants.olderViewProj[i]));
+        for (uint32_t k = 0; k < 3; k++)
+        {
+            const float* rows = k == 0 ? &args.prev.rows[0][0] : s_boxViews[(boxIndex + TAA_BOX_RING - 1 - k) % TAA_BOX_RING];
+            for (uint32_t row = 0; row < 4; row++)
+                for (uint32_t column = 0; column < 4; column++)
+                {
+                    double sum = 0.0;
+                    for (uint32_t i = 0; i < 4; i++)
+                        sum += inverse[row][i] * rows[i * 4 + column];
+                    constants.reproject[k][row * 4 + column] = float(sum);
+                }
+        }
         constants.unionFramesMoving = g_taaUnionFramesMoving;
+        constants.sharpen = g_taaSharpen;
         constants.velocityReject = 64.0f;
         constants.jitterX = args.jitterX;
         constants.jitterY = args.jitterY;
@@ -2118,7 +2134,7 @@ namespace XenosBridge
         AddBarrier(historyNew, RenderTextureLayout::SHADER_READ);
         FlushBarriers();
         if constexpr (Debug::kEnabled)
-            TaaRecord(constants, current, args.depth, historyNew, width, height);
+            TaaRecord(constants, inverse, args.prev, current, args.depth, historyNew, width, height);
 
         g_dirtyStates.renderTargetAndDepthStencil = true;
         g_dirtyStates.viewport = true;
@@ -7795,6 +7811,14 @@ void Video::XenosSwap()
                 float blend = 0.5f;
                 if (fscanf(f, "%f", &blend) == 1)
                     XenosBridge::g_taaDynamicBlend = std::min(blend, 0.97f);
+                fclose(f);
+            }
+            XenosBridge::g_taaSharpen = 1.0f;
+            if (FILE* f = OpenHostFile(Debug::Live("taa_sharpen"), "r"))
+            {
+                float amount = 1.0f;
+                if (fscanf(f, "%f", &amount) == 1)
+                    XenosBridge::g_taaSharpen = std::clamp(amount, 0.0f, 2.0f);
                 fclose(f);
             }
             if (FILE* f = OpenHostFile(Debug::Live("taa_union"), "r"))

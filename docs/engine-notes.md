@@ -2623,29 +2623,42 @@ Far wires, poles, railings and roof edges flickered with TAA + edges, worst at l
 - **Fix.** `RestoreDepthArgs` knows both surfaces, so the G-buffer's resolve is remembered per depth surface
   (`g_taaMaterials`) and goes with the view to the composite (`TaaView.material`). Now 2-11 % is dynamic.
   Without a material the pass treats nothing as moving.
-- **Union in motion.** The box spans the last three frames' 3x3 with the camera moving as well, each found by
-  its own reprojection. Uncovered background must not take the box of the pole that covered it: a box with a
-  nearer surface that would not still be at this pixel is left out whole (rejecting only the nearer texels
-  was not enough, the distance blur spreads colour past the depth edge).
-- **Sharpness.** Longer history is softer in motion (0.66-0.75 of the reference's Laplacian energy), so the
-  history kernel is a cardinal spline with tangent 0.75 and the current frame's filter is tighter from one
-  pixel of motion on.
+- **Union.** The box spans the last three frames' 3x3 with the camera moving as well, each found by its own
+  reprojection, but only a 3x3 that holds a surface nearer than this pixel: that is what a line missed by
+  this frame's jitter leaves there. A nearer surface that would not still be at this pixel (a pole that
+  moved on) leaves the whole box out; rejecting only the nearer texels was not enough, the distance blur
+  spreads colour past the depth edge.
+- **Trails behind cars.** The first version took any 3x3. A passing taxi then trailed its shadow and the brake
+  lights' glow in three steps, one per frame of the box: they move without any geometry of their own, so
+  neither depth nor stencil gives them away. Leaving out only the boxes with a vehicle in them changed
+  nothing; the depth condition above did. Boxes of characters and vehicles are stored without a depth, so
+  they never count. Test with something that moves past a still camera, not only with a moving camera.
+- **Sharpness.** The history kernel is a cardinal spline with tangent 0.75, and the current frame's filter is
+  tighter from one pixel of motion on. What is shown (not the history) is sharpened by the history's detail
+  against a B-spline of the same texels, inside the clip box: walking, 0.80 -> 0.99 of the reference's
+  Laplacian energy. Live file `taa_sharpen`.
+- **Matrices.** This frame's inverse times each previous matrix is composed in double precision on the CPU.
+  Through the world position in the shader, a still camera's history was read up to 0.01 pixels off every
+  frame. No difference in sharpness was measured; the shader has one matrix less to multiply.
 - **Cost.** The previous frames are kept as 64-bit boxes (colour range, nearest depth and where it was), not as
-  images. Accumulation on a laptop iGPU (Radeon, Phoenix): 1.16 -> 1.7 ms at 1x, 3.9 -> 6.0 ms at 2x. Each stencil
-  read costs about as much as a colour read there; nine of them were 2.6 ms at 2x, so only two are left.
+  images. Accumulation on a laptop iGPU (Radeon, Phoenix): 1.2 -> 1.8 ms at 1x, 3.9 -> 6.4 ms at 2x. Each
+  stencil read costs about as much as a colour read there; nine of them were 2.6 ms at 2x, so only two are left.
 - **Measured** on recorded frames (`taa_record`) at 1x against a supersampled reference built from the +-10
-  frames around each: mean change between frames that the reference does not have, on the 4 % of pixels
-  with the most contrast; the share of those over 8 levels; error where background was just uncovered.
+  frames around each, old pass -> new pass with sharpening (the shader's maths offline): mean change between
+  frames that the reference does not have, on the 4 % of pixels with the most contrast; the share of those over
+  8 levels; Laplacian energy; how far just-uncovered ground beside a car is off, in levels.
 
-  | scene | flicker | over 8 levels | sharpness | uncovered error |
+  | scene | flicker | over 8 levels | sharpness | beside a car |
   |---|---|---|---|---|
-  | road, walking | 3.57 -> 1.84 | 9.7 -> 1.6 % | 0.93 -> 0.88 | 5.47 -> 5.59 |
-  | Broker, walking | 3.56 -> 1.85 | 9.5 -> 1.5 % | 0.98 -> 0.93 | 4.52 -> 6.50 |
-  | road, still | 3.13 -> 0.49 | 8.9 -> 0.03 % | 0.92 -> 1.30 | |
-  | alley, turning | 3.83 -> 1.77 | 12.3 -> 1.7 % | 0.97 -> 0.96 | 1.50 -> 2.27 |
-
-- **What got worse.** A faint dotted outline can follow a pole while walking, and the thinnest far wires are
-  fainter in motion (error of the thin pixels in Broker 4.35 -> 5.52).
+  | road, walking | 3.65 -> 2.43 | 10.2 -> 4.2 % | 0.93 -> 0.99 | 0.95 -> 1.71 |
+  | Broker, walking | 3.55 -> 2.33 | 9.6 -> 3.3 % | 0.96 -> 1.02 | 0.85 -> 1.55 |
+  | alley, turning | 4.08 -> 2.80 | 13.4 -> 6.5 % | 0.96 -> 1.10 | 0.47 -> 0.89 |
+  | road, still | 3.09 -> 1.06 | 8.7 -> 0.6 % | 0.91 -> 1.49 | 0.47 -> 0.93 |
+  | taxi leaving, day | 3.08 -> 1.13 | 8.5 -> 0.7 % | 0.90 -> 1.37 | 0.64 -> 1.22 |
+  | taxi leaving, night | 1.25 -> 0.43 | 1.8 -> 0.4 % | 0.90 -> 1.44 | 0.23 -> 0.47 |
+- **What is worse than before.** The thin pixels are further from the reference, mostly by the sharpening (the
+  reference is soft), ground uncovered by a car settles a little slower (last column), and
+  the thinnest far wires are fainter while walking.
 - **FSR.** FSR 4 has Vulkan only as prebuilt Windows DLLs (SDK 2.4). FSR 3.1 and Arm ASR are open, but want
   linear colour before the tonemap, object motion vectors and the HUD drawn at output size. FSR's luminance
   instability test, tried offline on the same frames, added almost nothing to the union. What they would add

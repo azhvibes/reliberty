@@ -9,8 +9,8 @@
 //   registers it drew with and the depth surface for every scene draw (reprojecting with the
 //   unjittered matrices keeps the history on the centred grid). The composite's slot 1 is that depth
 //   surface's resolve, so at the composite the current and previous frame's matrices are known.
-// - This pass reconstructs each pixel's clip position from its depth and the current frame's
-//   inverse matrix, reprojects it with the previous frame's matrix, and samples the accumulated
+// - This pass reconstructs each pixel's clip position from its depth, takes it to the previous
+//   frame's clip space (current inverse times previous matrix, one matrix), and samples the accumulated
 //   history at that position (manual bicubic, no sampler state needed). The motion of the
 //   nearest depth in the 3x3 neighbourhood is used, so foreground edges keep their own history.
 // - The history is clipped (YCoCg) into the current frame's 3x3 variance box, which bounds
@@ -31,51 +31,47 @@
 
 #ifdef __spirv__
 
-#define g_InvCurViewProj(INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + (INDEX) * 16, 0x10)
-#define g_PrevViewProj(INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 64 + (INDEX) * 16, 0x10)
-#define g_CurXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 128)
-#define g_CurZScale vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 144)
-#define g_ClipGamma vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 152)
-#define g_UnionFrames vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 156)   // previous frames in the clip box
-#define g_PrevXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 160)
-#define g_HalfPixel vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 176)  // xy: current, zw: previous frame
-#define g_Params vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 192)     // x: renderScale, y: historyBlend, z: velocityReject, w: flags
-#define g_Size vk::RawBufferLoad<int2>(g_PushConstants.SharedConstants + 208)          // width/height
-#define g_Jitter vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 216)      // this frame's jitter, guest pixels
-#define g_Descriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 224)   // x: current, y: depth, z: history
-#define g_StencilDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 236) // the game's material numbers
-#define g_DynamicBlend vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 252)  // history weight cap on characters/vehicles
+#define g_Reproject(FRAME, INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + (FRAME) * 64 + (INDEX) * 16, 0x10)
+#define g_CurXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 192)
+#define g_CurZScale vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 208)
+#define g_ClipGamma vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 216)
+#define g_UnionFrames vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 220)   // previous frames in the clip box
+#define g_PrevXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 224)
+#define g_HalfPixel vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 240)  // xy: current, zw: previous frame
+#define g_Params vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 256)     // x: renderScale, y: historyBlend, z: velocityReject, w: flags
+#define g_Size vk::RawBufferLoad<int2>(g_PushConstants.SharedConstants + 272)          // width/height
+#define g_Jitter vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 280)      // this frame's jitter, guest pixels
+#define g_Descriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 288)   // x: current, y: depth, z: history
+#define g_StencilDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 300) // the game's material numbers
+#define g_DynamicBlend vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 316)  // history weight cap on characters/vehicles
 
-#define g_UnionFramesMoving vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256) // the same with the camera moving
-#define g_OlderViewProj(FRAME, INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 272 + (FRAME) * 64 + (INDEX) * 16, 0x10)
-#define g_BoxDescriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 240) // the last three frames' boxes
+#define g_UnionFramesMoving vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320) // the same with the camera moving
+#define g_Sharpen vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 324) // sharpening of the output, not of the history
+#define g_BoxDescriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 304) // the last three frames' boxes
 
 #else
 
 cbuffer SharedConstants : register(b2, space4)
 {
-    float4 g_InvCurViewProjRows[4] : packoffset(c0);
-    float4 g_PrevViewProjRows[4] : packoffset(c4);
-    float4 g_CurXScale : packoffset(c8);   // xScale, xOffset, yScale, yOffset (guest pixels)
-    float2 g_CurZScale : packoffset(c9);   // zScale, zOffset
-    float g_ClipGamma : packoffset(c9.z);  // variance box half-width in sigmas
-    uint g_UnionFrames : packoffset(c9.w); // previous frames in the clip box (0-3, camera still)
-    float4 g_PrevXScale : packoffset(c10);
-    float4 g_HalfPixel : packoffset(c11);
-    float4 g_Params : packoffset(c12);
-    int2 g_Size : packoffset(c13);
-    float2 g_Jitter : packoffset(c13.z);
-    uint3 g_Descriptors : packoffset(c14);
-    uint g_StencilDescriptor : packoffset(c14.w); // stencil view of the G-buffer's depth: material numbers
-    uint3 g_BoxDescriptors : packoffset(c15); // the last three frames' boxes, newest first
-    float g_DynamicBlend : packoffset(c15.w); // history weight cap on characters and vehicles (< 0: off)
-    uint g_UnionFramesMoving : packoffset(c16); // the same while the camera moves
-    float4 g_OlderViewProjRows[8] : packoffset(c17); // view-projections of the frames two and three back
+    float4 g_ReprojectRows[12] : packoffset(c0); // this frame's clip space -> that of the frames one, two and three back
+    float4 g_CurXScale : packoffset(c12);   // xScale, xOffset, yScale, yOffset (guest pixels)
+    float2 g_CurZScale : packoffset(c13);   // zScale, zOffset
+    float g_ClipGamma : packoffset(c13.z);  // variance box half-width in sigmas
+    uint g_UnionFrames : packoffset(c13.w); // previous frames in the clip box (0-3, camera still)
+    float4 g_PrevXScale : packoffset(c14);
+    float4 g_HalfPixel : packoffset(c15);
+    float4 g_Params : packoffset(c16);
+    int2 g_Size : packoffset(c17);
+    float2 g_Jitter : packoffset(c17.z);
+    uint3 g_Descriptors : packoffset(c18);
+    uint g_StencilDescriptor : packoffset(c18.w); // stencil view of the G-buffer's depth: material numbers
+    uint3 g_BoxDescriptors : packoffset(c19); // the last three frames' boxes, newest first
+    float g_DynamicBlend : packoffset(c19.w); // history weight cap on characters and vehicles (< 0: off)
+    uint g_UnionFramesMoving : packoffset(c20); // the same while the camera moves
+    float g_Sharpen : packoffset(c20.y); // sharpening of the output, not of the history
 };
 
-#define g_InvCurViewProj(INDEX) g_InvCurViewProjRows[INDEX]
-#define g_PrevViewProj(INDEX) g_PrevViewProjRows[INDEX]
-#define g_OlderViewProj(FRAME, INDEX) g_OlderViewProjRows[(FRAME) * 4 + (INDEX)]
+#define g_Reproject(FRAME, INDEX) g_ReprojectRows[(FRAME) * 4 + (INDEX)]
 
 #endif
 
@@ -119,7 +115,9 @@ float3 YCoCgToRgb(float3 c)
 // the history exactly. px is a pixel index (texel centres at integers; Reproject returns that) - a
 // further -0.5 here sampled between texels every frame, which blurred the history and walked it
 // half a pixel per frame.
-float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
+//
+// blurred: the same texels under a cubic B-spline, for the output's sharpening (see below).
+float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP, out float3 blurred)
 {
     const float2 b = floor(px);
     const float2 f = px - b;
@@ -130,8 +128,13 @@ float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
     const float2 w3 = c * f * f * (f - 1.0);
     const float wx[4] = { w0.x, w1.x, w2.x, w3.x };
     const float wy[4] = { w0.y, w1.y, w2.y, w3.y };
-    float3 sum = 0.0;
-    float weight = 0.0;
+    const float2 g = 1.0 - f;
+    const float2 b0 = g * g * g / 6.0, b1 = (4.0 + f * f * (3.0 * f - 6.0)) / 6.0;
+    const float2 b2 = (4.0 + g * g * (3.0 * g - 6.0)) / 6.0, b3 = f * f * f / 6.0;
+    const float bx[4] = { b0.x, b1.x, b2.x, b3.x };
+    const float by[4] = { b0.y, b1.y, b2.y, b3.y };
+    float3 sum = 0.0, blurSum = 0.0;
+    float weight = 0.0, blurWeight = 0.0;
     float3 lo = 1e9, hi = -1e9;
     [unroll]
     for (int y = 0; y < 4; y++)
@@ -146,6 +149,8 @@ float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
             const float3 texel = history.Load(int3(t, 0)).rgb;
             sum += texel * (wx[x] * wy[y]);
             weight += wx[x] * wy[y];
+            blurSum += texel * (bx[x] * by[y]);
+            blurWeight += bx[x] * by[y];
             if ((x == 1 || x == 2) && (y == 1 || y == 2))
             {
                 lo = min(lo, texel);
@@ -153,6 +158,7 @@ float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
             }
         }
     }
+    blurred = blurSum / blurWeight;
     return clamp(sum / weight, lo, hi);
 }
 
@@ -178,17 +184,15 @@ bool MovesOnItsOwn(uint stencil)
     return material == 1 || material == 2;
 }
 
-// Composite pixel -> its (homogeneous) world position, from its depth.
-float4 WorldPosition(int2 p, float d)
+// Composite pixel -> clip position of this frame's draw, from its depth.
+float4 ClipPosition(int2 p, float d)
 {
-    // Surface pixel -> clip position of this frame's draw. The translated shaders also shift
-    // oPos by the D3D9 half-pixel offset (in NDC), the same constant every frame: undo it on
-    // the way in and re-apply it on the way out, or the history is sampled half a pixel off.
+    // The translated shaders also shift oPos by the D3D9 half-pixel offset (in NDC), the same
+    // constant every frame: undo it on the way in and re-apply it on the way out, or the history is
+    // sampled half a pixel off.
     const float2 guest = (float2(p) + 0.5) / g_Params.x;
     const float2 ndc = float2(guest.x - g_CurXScale.y, guest.y - g_CurXScale.w) / float2(g_CurXScale.x, g_CurXScale.z) - g_HalfPixel.xy;
-    const float zOverW = (d - g_CurZScale.y) / g_CurZScale.x;
-    return ApplyRows(float4(ndc, zOverW, 1.0),
-        g_InvCurViewProj(0), g_InvCurViewProj(1), g_InvCurViewProj(2), g_InvCurViewProj(3));
+    return float4(ndc, (d - g_CurZScale.y) / g_CurZScale.x, 1.0);
 }
 
 // A previous frame's clip position -> pixel index there (host pixels). The frames of one history
@@ -220,12 +224,12 @@ void UnpackBox(uint4 box, out float3 lo, out float3 hi, out float depth, out int
     offset = int2(index % 3, index / 3) - 1;
 }
 
-// Clip position in the frame k + 1 back (the frame of box k).
-float4 ViewProject(uint k, float4 world)
+// This frame's clip position -> that in the frame k + 1 back (the frame of box k). One matrix, composed
+// in double precision by the bridge: through the world position, in single precision, a still camera's
+// history was read up to 0.01 pixels off every frame.
+float4 Reproject(uint k, float4 clip)
 {
-    if (k == 0)
-        return ApplyRows(world, g_PrevViewProj(0), g_PrevViewProj(1), g_PrevViewProj(2), g_PrevViewProj(3));
-    return ApplyRows(world, g_OlderViewProj(k - 1, 0), g_OlderViewProj(k - 1, 1), g_OlderViewProj(k - 1, 2), g_OlderViewProj(k - 1, 3));
+    return ApplyRows(clip, g_Reproject(k, 0), g_Reproject(k, 1), g_Reproject(k, 2), g_Reproject(k, 3));
 }
 
 PSOutput shaderMain(in float4 position : SV_Position)
@@ -297,11 +301,14 @@ PSOutput shaderMain(in float4 position : SV_Position)
     }
     // A character or vehicle here, or its outline: the nearest of the 3x3 belongs to it then (all
     // nine stencil texels were a third of the pass's time).
-    dynamic = MovesOnItsOwn(stencil.Load(int3(p, 0)).r) || (any(nearestP != p) && MovesOnItsOwn(stencil.Load(int3(nearestP, 0)).r));
+    if (g_DynamicBlend >= 0.0)
+        dynamic = MovesOnItsOwn(stencil.Load(int3(p, 0)).r) || (any(nearestP != p) && MovesOnItsOwn(stencil.Load(int3(nearestP, 0)).r));
     float4 curFiltered = float4(max(curSum.rgb / curWeight, 0.0), curRaw.a);
 
     PSOutput output;
-    output.box = PackBox(lo, hi, nearest, nearestP - p);
+    // Without a depth where something moves on its own: the next frames only take a box for the
+    // nearer surface in it (see below), and that one will have moved on.
+    output.box = PackBox(lo, hi, dynamic ? 0.0 : nearest, nearestP - p);
     output.color = curFiltered;
     output.history = float4(curFiltered.rgb, 0.0); // alpha: a character or vehicle was here (see below)
 
@@ -309,8 +316,8 @@ PSOutput shaderMain(in float4 position : SV_Position)
     bool used = false;
     if ((flags & TAA_FLAG_RESET) == 0 && all(p >= int2(0, 0)) && all(p < g_Size.xy))
     {
-        const float4 world = WorldPosition(nearestP, nearest);
-        const float2 prevPx = PreviousPixel(ViewProject(0, world)) + float2(p - nearestP);
+        const float4 clipPosition = ClipPosition(nearestP, nearest);
+        const float2 prevPx = PreviousPixel(Reproject(0, clipPosition)) + float2(p - nearestP);
 
         // Camera reprojection only: above a velocity threshold the history is not trusted.
         const float velocity = length(float2(p) - prevPx);
@@ -335,7 +342,8 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float3 boxLo = max(lo, mean - g_ClipGamma * sigma);
             const float3 boxHi = min(hi, mean + g_ClipGamma * sigma);
             const float3 curRawY = RgbToYCoCg(curRaw.rgb);
-            const float3 histRaw = RgbToYCoCg(SampleHistory(history, prevPx, maxP));
+            float3 histBlurred;
+            const float3 histRaw = RgbToYCoCg(SampleHistory(history, prevPx, maxP, histBlurred));
             const float3 clipLo = min(boxLo, curRawY), clipHi = max(boxHi, curRawY);
 
             // Sub-pixel detail against a bright background (fire escapes and beams against the
@@ -343,12 +351,15 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // the background, and the clip pulls the accumulated average down to it; the next
             // phases pull it back up, so the output follows the phase cycle - the shimmer. So the
             // box also spans the 3x3 of the previous frames: a line this phase misses
-            // was hit by one of the last ones, so its average stays, and a character that moves
-            // keeps its old colours allowed for three frames at most. (A clip distance learned over
+            // was hit by one of the last ones, so its average stays. (A clip distance learned over
             // ~2 s did the first part too, but a character's swaying edges trained it just like the
             // jitter does: trails that took ~40 frames to fade.) With the camera moving, each
             // box is read where this pixel's world position was in that frame: far wires,
             // poles and railings are exactly what flickers while walking or turning.
+            // Only a box with a surface nearer than this pixel counts, which is what a missed line
+            // leaves in it. Any box did at first, and what changes without moving geometry stayed
+            // for three frames: the shadow and the brake lights' glow under a passing car trailed
+            // it in three steps.
             // Characters and vehicles (MovesOnItsOwn; the game's own motion blur reads the
             // same stencil) move on their own, which the camera
             // reprojection cannot follow: their history is last frame's pose. Clipped into the 3x3
@@ -370,7 +381,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
                 [loop]
                 for (uint k = 0; k < unionFrames; k++)
                 {
-                    const float4 clip = ViewProject(k, world);
+                    const float4 clip = Reproject(k, clipPosition);
                     const float2 previousPx = k == 0 ? prevPx : PreviousPixel(clip) + float2(p - nearestP);
                     const int2 q0 = clamp(int2(round(previousPx)), int2(0, 0), maxP);
                     float3 frameLo, frameHi;
@@ -378,20 +389,17 @@ PSOutput shaderMain(in float4 position : SV_Position)
                     int2 occluderOffset;
                     UnpackBox(g_UintTexture2DDescriptorHeap[k == 0 ? g_BoxDescriptors.x : k == 1 ? g_BoxDescriptors.y : g_BoxDescriptors.z].Load(int3(q0, 0)),
                         frameLo, frameHi, occluder, occluderOffset);
-                    // Something nearer than this pixel was there: a wire this frame's jitter
-                    // missed, or a pole that has moved on and uncovered this pixel, whose colour
+                    // Nothing nearer than this pixel was there: no line was missed.
+                    const float expected = clip.z / max(clip.w, 1e-6) * g_CurZScale.x + g_CurZScale.y;
+                    if (occluder <= expected * 1.1 + 1e-5)
+                        continue;
+                    // Something nearer was: a wire this frame's jitter missed, or a pole that has moved on and uncovered this pixel, whose colour
                     // would stay as a ghost beside it. A wire that is still here was, at its own
                     // depth, where it was found; the pole was not. Then the whole box is left
                     // out, and not only its nearer texels, because the game's distance blur spreads a
                     // surface's colour past its depth edge.
-                    const float expected = clip.z / max(clip.w, 1e-6) * g_CurZScale.x + g_CurZScale.y;
-                    bool uncovered = false;
-                    if (occluder > expected * 1.1 + 1e-5)
-                    {
-                        const float2 here = PreviousPixel(ViewProject(k, WorldPosition(p, occluder)));
-                        uncovered = length(here - float2(q0 + occluderOffset)) > 1.5;
-                    }
-                    if (!uncovered)
+                    const float2 here = PreviousPixel(Reproject(k, ClipPosition(p, occluder)));
+                    if (length(here - float2(q0 + occluderOffset)) <= 1.5)
                     {
                         unionLo = min(unionLo, frameLo);
                         unionHi = max(unionHi, frameHi);
@@ -415,8 +423,16 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float wCur = (1.0 - blend) / (1.0 + max(curY.x, 0.0));
             const float wHist = blend / (1.0 + max(hist.x, 0.0));
             const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
-            output.color = float4(max(YCoCgToRgb(blended), 0.0), curRaw.a);
-            output.history = float4(output.color.rgb, dynamic ? 1.0 : 0.0);
+            output.history = float4(max(YCoCgToRgb(blended), 0.0), dynamic ? 1.0 : 0.0);
+
+            // The averaged image lacks the edge contrast that aliasing gave it: sharpen what is
+            // shown, by the history's own detail (the current frame's would flicker with the
+            // jitter), within the clip box so that nothing rings. The history stays as it is, or
+            // the sharpening would add up over the frames.
+            const float detail = histRaw.x - RgbToYCoCg(histBlurred).x;
+            float3 sharpened = blended;
+            sharpened.x = clamp(blended.x + g_Sharpen * (1.0 - clipped) * detail, min(unionLo.x, blended.x), max(unionHi.x, blended.x));
+            output.color = float4(max(YCoCgToRgb(sharpened), 0.0), curRaw.a);
             used = true;
         }
     }
