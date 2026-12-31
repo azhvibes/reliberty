@@ -1899,6 +1899,7 @@ menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 
   (0.00 % TAA off), water tower 0.77 % -> 0.01 %; a van driving past a still camera leaves no
   trail. Moving, the snapshots no longer line up and the plain clip applies. Cost: up to 27 extra
   loads per pixel while still. Live file `taa_union` `<frames>` (0-3; 0: the plain clip).
+  (Reworked 2026-12-31: "Temporal anti-aliasing took the whole screen for a character".)
 - **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`. The
   matrix is the camera's view-projection, gWorld^-1 * gWorldViewProj (gWorld is c0-c3, set with
@@ -1961,6 +1962,8 @@ menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 
   history's alpha, for the background a character just left), the union is off, the current
   frame is the unjittered reconstruction, and the history weight is capped at 0.5 (live file
   `taa_dynamic`, `< 0` off). Frozen-clock check: with the cap at 0 only Niko's figure changes.
+  (Corrected 2026-12-31: bits 0-2 are a material number, not flags, and the depth input's stencil
+  is not the G-buffer's; see "Temporal anti-aliasing took the whole screen for a character".)
 - **Crashes on the render thread (2026-11-28).** Three SIGSEGVs in the user's game (two at 2160p,
   one at 1440p, 10-40 minutes apart): a queued command (`SetRenderTarget`, `UnlockTextureRect`)
   or an entry of the frame's temporary resources held garbage (float-like bytes) instead of a
@@ -2605,3 +2608,45 @@ functions have the same instructions (`recomp/config/eflc-us/`).
   both, which made `IS_BUTTON_JUST_PRESSED` false for every key (0 of 46 reads under quick taps, 9 of 46 now).
 - **Reading what a script sees** (dev builds): `script_cmd` with `IS_BUTTON_PRESSED 0 14` or
   `GET_POSITION_OF_ANALOGUE_STICKS 0 &i &i &i &i`, with keys held by `AUTOKEY`.
+
+## Temporal anti-aliasing took the whole screen for a character (2026-12-31)
+
+Far wires, poles, railings and roof edges flickered with TAA + edges, worst at low resolutions.
+
+- **Cause.** The pass tells characters and vehicles by stencil and caps their history weight at 0.5 with
+  the clip-box union off. It read the stencil of the depth resolve the composite samples, and that is not
+  the G-buffer's: the lighting restores the scene depth from the G-buffer's resolve (`deferred_lighting/53`,
+  `ProcRestoreDepth`) and leaves 0xFF on geometry and 0x80 on sky. So 95-100 % of the screen counted as a
+  character in every place tried (day, night, indoors): two frames of history, no sub-pixel protection.
+- **Material numbers.** Bits 0-2 of the G-buffer's stencil are a number, not flags: 0 world, 1 pedestrian,
+  2 vehicle, 3 foliage, 4 ground; bit 3 interiors, bit 7 the player. The old `& 3` took foliage too.
+- **Fix.** `RestoreDepthArgs` knows both surfaces, so the G-buffer's resolve is remembered per depth surface
+  (`g_taaMaterials`) and goes with the view to the composite (`TaaView.material`). Now 2-11 % is dynamic.
+  Without a material the pass treats nothing as moving.
+- **Union in motion.** The box spans the last three frames' 3x3 with the camera moving as well, each found by
+  its own reprojection. Uncovered background must not take the box of the pole that covered it: a box with a
+  nearer surface that would not still be at this pixel is left out whole (rejecting only the nearer texels
+  was not enough, the distance blur spreads colour past the depth edge).
+- **Sharpness.** Longer history is softer in motion (0.66-0.75 of the reference's Laplacian energy), so the
+  history kernel is a cardinal spline with tangent 0.75 and the current frame's filter is tighter from one
+  pixel of motion on.
+- **Cost.** The previous frames are kept as 64-bit boxes (colour range, nearest depth and where it was), not as
+  images. Accumulation on a laptop iGPU (Radeon, Phoenix): 1.16 -> 1.7 ms at 1x, 3.9 -> 6.0 ms at 2x. Each stencil
+  read costs about as much as a colour read there; nine of them were 2.6 ms at 2x, so only two are left.
+- **Measured** on recorded frames (`taa_record`) at 1x against a supersampled reference built from the +-10
+  frames around each: mean change between frames that the reference does not have, on the 4 % of pixels
+  with the most contrast; the share of those over 8 levels; error where background was just uncovered.
+
+  | scene | flicker | over 8 levels | sharpness | uncovered error |
+  |---|---|---|---|---|
+  | road, walking | 3.57 -> 1.84 | 9.7 -> 1.6 % | 0.93 -> 0.88 | 5.47 -> 5.59 |
+  | Broker, walking | 3.56 -> 1.85 | 9.5 -> 1.5 % | 0.98 -> 0.93 | 4.52 -> 6.50 |
+  | road, still | 3.13 -> 0.49 | 8.9 -> 0.03 % | 0.92 -> 1.30 | |
+  | alley, turning | 3.83 -> 1.77 | 12.3 -> 1.7 % | 0.97 -> 0.96 | 1.50 -> 2.27 |
+
+- **What got worse.** A faint dotted outline can follow a pole while walking, and the thinnest far wires are
+  fainter in motion (error of the thin pixels in Broker 4.35 -> 5.52).
+- **FSR.** FSR 4 has Vulkan only as prebuilt Windows DLLs (SDK 2.4). FSR 3.1 and Arm ASR are open, but want
+  linear colour before the tonemap, object motion vectors and the HUD drawn at output size. FSR's luminance
+  instability test, tried offline on the same frames, added almost nothing to the union. What they would add
+  is temporal upscaling of a low internal resolution to the screen's.

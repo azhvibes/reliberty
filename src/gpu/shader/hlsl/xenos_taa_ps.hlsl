@@ -11,13 +11,16 @@
 //   surface's resolve, so at the composite the current and previous frame's matrices are known.
 // - This pass reconstructs each pixel's clip position from its depth and the current frame's
 //   inverse matrix, reprojects it with the previous frame's matrix, and samples the accumulated
-//   history at that position (manual Catmull-Rom, no sampler state needed). The motion of the
+//   history at that position (manual bicubic, no sampler state needed). The motion of the
 //   nearest depth in the 3x3 neighbourhood is used, so foreground edges keep their own history.
 // - The history is clipped (YCoCg) into the current frame's 3x3 variance box, which bounds
 //   ghosting of moving objects when the reprojection is wrong - there are no per-object motion
 //   vectors, camera reprojection only - and the blend is luminance weighted.
-// - Output 0 goes back into the composite target (so the resolve and present pick it up like the
-//   console's frame), output 1 is the new history. A copy of the composite output is passed as
+// - Characters and vehicles, which move on their own, are told from the game's material number in the
+//   G-buffer's stencil; their history weight is capped. Everywhere else the clip box also spans the
+//   last three frames' 3x3, each found by its own reprojection (see below).
+// - Output 0 is the new history, output 1 goes back into the composite target (so the resolve and
+//   present pick it up like the console's frame), output 2 is this frame's 3x3 box. A copy of the composite output is passed as
 //   the current frame's colour (a render target cannot be sampled while it is bound).
 //
 // Push constants (SharedConstants root descriptor, see TaaConstants in xenos_bridge.inl):
@@ -33,16 +36,19 @@
 #define g_CurXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 128)
 #define g_CurZScale vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 144)
 #define g_ClipGamma vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 152)
-#define g_UnionFrames vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 156)   // previous snapshots in the box
+#define g_UnionFrames vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 156)   // previous frames in the clip box
 #define g_PrevXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 160)
 #define g_HalfPixel vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 176)  // xy: current, zw: previous frame
 #define g_Params vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 192)     // x: renderScale, y: historyBlend, z: velocityReject, w: flags
 #define g_Size vk::RawBufferLoad<int2>(g_PushConstants.SharedConstants + 208)          // width/height
 #define g_Jitter vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 216)      // this frame's jitter, guest pixels
 #define g_Descriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 224)   // x: current, y: depth, z: history
-#define g_StencilDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 236) // the game's material flags
-#define g_Previous vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 240)      // the last three frames' snapshots
+#define g_StencilDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 236) // the game's material numbers
 #define g_DynamicBlend vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 252)  // history weight cap on characters/vehicles
+
+#define g_UnionFramesMoving vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256) // the same with the camera moving
+#define g_OlderViewProj(FRAME, INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 272 + (FRAME) * 64 + (INDEX) * 16, 0x10)
+#define g_BoxDescriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 240) // the last three frames' boxes
 
 #else
 
@@ -53,20 +59,23 @@ cbuffer SharedConstants : register(b2, space4)
     float4 g_CurXScale : packoffset(c8);   // xScale, xOffset, yScale, yOffset (guest pixels)
     float2 g_CurZScale : packoffset(c9);   // zScale, zOffset
     float g_ClipGamma : packoffset(c9.z);  // variance box half-width in sigmas
-    uint g_UnionFrames : packoffset(c9.w); // previous snapshots in the clip box (0-3, camera still)
+    uint g_UnionFrames : packoffset(c9.w); // previous frames in the clip box (0-3, camera still)
     float4 g_PrevXScale : packoffset(c10);
     float4 g_HalfPixel : packoffset(c11);
     float4 g_Params : packoffset(c12);
     int2 g_Size : packoffset(c13);
     float2 g_Jitter : packoffset(c13.z);
     uint3 g_Descriptors : packoffset(c14);
-    uint g_StencilDescriptor : packoffset(c14.w); // stencil view of the depth: the game's material flags
-    uint3 g_Previous : packoffset(c15);    // the last three frames' snapshots, newest first
+    uint g_StencilDescriptor : packoffset(c14.w); // stencil view of the G-buffer's depth: material numbers
+    uint3 g_BoxDescriptors : packoffset(c15); // the last three frames' boxes, newest first
     float g_DynamicBlend : packoffset(c15.w); // history weight cap on characters and vehicles (< 0: off)
+    uint g_UnionFramesMoving : packoffset(c16); // the same while the camera moves
+    float4 g_OlderViewProjRows[8] : packoffset(c17); // view-projections of the frames two and three back
 };
 
 #define g_InvCurViewProj(INDEX) g_InvCurViewProjRows[INDEX]
 #define g_PrevViewProj(INDEX) g_PrevViewProjRows[INDEX]
+#define g_OlderViewProj(FRAME, INDEX) g_OlderViewProjRows[(FRAME) * 4 + (INDEX)]
 
 #endif
 
@@ -79,8 +88,9 @@ cbuffer SharedConstants : register(b2, space4)
 
 struct PSOutput
 {
-    float4 color : SV_Target0;   // back into the composite target
-    float4 history : SV_Target1; // the new history
+    float4 history : SV_Target0; // the new history
+    float4 color : SV_Target1;   // back into the composite target
+    uint4 box : SV_Target2;      // this pixel's 3x3, for the next frames' clip box (PackBox)
 };
 
 // p is homogeneous: the unprojected point has w != 1 (the inverse of a projection), so the
@@ -100,33 +110,50 @@ float3 YCoCgToRgb(float3 c)
     return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
-// Catmull-Rom over the 4x4 texels around px (manual loads, no sampler descriptor needed): keeps the
-// history sharp where a bilinear tap would soften it a little more with every reprojected frame.
-// px is a pixel index (texel centres at integers; Reproject returns that), so a still camera
-// reads each texel exactly - a further -0.5 here sampled between texels every frame, which
-// blurred the history and walked it half a pixel per frame.
+// Bicubic (cardinal spline) over the 4x4 texels around px (manual loads, no sampler descriptor
+// needed): keeps the history sharp where a bilinear tap would soften it a little more with every
+// reprojected frame. The tangent scale is 0.75, sharper than Catmull-Rom's 0.5: in motion the
+// history is resampled every frame, and with 0.5 a moving image kept 65-75 % of the reference's
+// Laplacian energy (docs/engine-notes.md). The result is held inside the 2x2 texels around px, so
+// the stronger lobes don't ring. At a texel centre the kernel is that texel: a still camera reads
+// the history exactly. px is a pixel index (texel centres at integers; Reproject returns that) - a
+// further -0.5 here sampled between texels every frame, which blurred the history and walked it
+// half a pixel per frame.
 float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
 {
     const float2 b = floor(px);
     const float2 f = px - b;
-    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+    const float c = 0.75;
+    const float2 w0 = c * f * (-1.0 + f * (2.0 - f));
+    const float2 w1 = 1.0 + f * f * ((c - 3.0) + (2.0 - c) * f);
+    const float2 w2 = f * (c + f * ((3.0 - 2.0 * c) + (c - 2.0) * f));
+    const float2 w3 = c * f * f * (f - 1.0);
     const float wx[4] = { w0.x, w1.x, w2.x, w3.x };
     const float wy[4] = { w0.y, w1.y, w2.y, w3.y };
     float3 sum = 0.0;
+    float weight = 0.0;
+    float3 lo = 1e9, hi = -1e9;
     [unroll]
     for (int y = 0; y < 4; y++)
     {
         [unroll]
         for (int x = 0; x < 4; x++)
         {
+            // The corners' weights are products of two small lobes: left out, and the sum normalized.
+            if ((x == 0 || x == 3) && (y == 0 || y == 3))
+                continue;
             const int2 t = clamp(int2(b) + int2(x - 1, y - 1), int2(0, 0), maxP);
-            sum += history.Load(int3(t, 0)).rgb * (wx[x] * wy[y]);
+            const float3 texel = history.Load(int3(t, 0)).rgb;
+            sum += texel * (wx[x] * wy[y]);
+            weight += wx[x] * wy[y];
+            if ((x == 1 || x == 2) && (y == 1 || y == 2))
+            {
+                lo = min(lo, texel);
+                hi = max(hi, texel);
+            }
         }
     }
-    return max(sum, 0.0);
+    return clamp(sum / weight, lo, hi);
 }
 
 // Clips the history colour towards the neighbourhood mean until it lies in the box (Playdead's
@@ -143,8 +170,16 @@ float3 ClipToBox(float3 history, float3 lo, float3 hi)
     return maxUnit > 1.0 ? center + offset / maxUnit : history;
 }
 
-// Composite pixel -> its position in the previous frame (host pixels), from its depth.
-float2 Reproject(int2 p, float d)
+// The game's material number (stencil bits 0-2 of the G-buffer): 1 pedestrian, 2 vehicle, 3 foliage,
+// 4 ground, 0 everything else (bit 7: the player, bit 3: interiors).
+bool MovesOnItsOwn(uint stencil)
+{
+    const uint material = stencil & 7;
+    return material == 1 || material == 2;
+}
+
+// Composite pixel -> its (homogeneous) world position, from its depth.
+float4 WorldPosition(int2 p, float d)
 {
     // Surface pixel -> clip position of this frame's draw. The translated shaders also shift
     // oPos by the D3D9 half-pixel offset (in NDC), the same constant every frame: undo it on
@@ -152,15 +187,45 @@ float2 Reproject(int2 p, float d)
     const float2 guest = (float2(p) + 0.5) / g_Params.x;
     const float2 ndc = float2(guest.x - g_CurXScale.y, guest.y - g_CurXScale.w) / float2(g_CurXScale.x, g_CurXScale.z) - g_HalfPixel.xy;
     const float zOverW = (d - g_CurZScale.y) / g_CurZScale.x;
-
-    const float4 world = ApplyRows(float4(ndc, zOverW, 1.0),
+    return ApplyRows(float4(ndc, zOverW, 1.0),
         g_InvCurViewProj(0), g_InvCurViewProj(1), g_InvCurViewProj(2), g_InvCurViewProj(3));
-    const float4 prevClip = ApplyRows(world,
-        g_PrevViewProj(0), g_PrevViewProj(1), g_PrevViewProj(2), g_PrevViewProj(3));
+}
 
-    const float2 prevNdc = prevClip.xy / max(prevClip.w, 1e-6);
-    const float2 prevGuest = float2(g_PrevXScale.y, g_PrevXScale.w) + (prevNdc + g_HalfPixel.zw) * float2(g_PrevXScale.x, g_PrevXScale.z);
-    return prevGuest * g_Params.x - 0.5;
+// A previous frame's clip position -> pixel index there (host pixels). The frames of one history
+// share the viewport (the pass starts over when it changes).
+float2 PreviousPixel(float4 clip)
+{
+    const float2 ndc = clip.xy / max(clip.w, 1e-6);
+    const float2 guest = float2(g_PrevXScale.y, g_PrevXScale.w) + (ndc + g_HalfPixel.zw) * float2(g_PrevXScale.x, g_PrevXScale.z);
+    return guest * g_Params.x - 0.5;
+}
+
+// A pixel's 3x3 in 64 bits: the colour box (YCoCg, 8 bits a value, rounded outwards), the nearest
+// depth (a positive half float without its last 3 bits, 0.8 %) and which of the nine has it.
+uint4 PackBox(float3 lo, float3 hi, float depth, int2 offset)
+{
+    const float3 bias = float3(0.0, 0.5, 0.5); // chroma is signed
+    const uint3 l = uint3(floor(saturate(lo + bias) * 255.0));
+    const uint3 h = uint3(ceil(saturate(hi + bias) * 255.0));
+    return uint4(l | (h << 8), ((f32tof16(max(depth, 0.0)) >> 3) << 4) | uint((offset.y + 1) * 3 + offset.x + 1));
+}
+
+void UnpackBox(uint4 box, out float3 lo, out float3 hi, out float depth, out int2 offset)
+{
+    const float3 bias = float3(0.0, 0.5, 0.5);
+    lo = float3(box.xyz & 0xFF) / 255.0 - bias;
+    hi = float3(box.xyz >> 8) / 255.0 - bias;
+    depth = f16tof32((box.w >> 4) << 3);
+    const int index = int(box.w & 0xF);
+    offset = int2(index % 3, index / 3) - 1;
+}
+
+// Clip position in the frame k + 1 back (the frame of box k).
+float4 ViewProject(uint k, float4 world)
+{
+    if (k == 0)
+        return ApplyRows(world, g_PrevViewProj(0), g_PrevViewProj(1), g_PrevViewProj(2), g_PrevViewProj(3));
+    return ApplyRows(world, g_OlderViewProj(k - 1, 0), g_OlderViewProj(k - 1, 1), g_OlderViewProj(k - 1, 2), g_OlderViewProj(k - 1, 3));
 }
 
 PSOutput shaderMain(in float4 position : SV_Position)
@@ -189,9 +254,12 @@ PSOutput shaderMain(in float4 position : SV_Position)
     // nearest sample is used for the whole 3x3, so a foreground edge brings its own history
     // along instead of the background's. GTA IV's depth is reversed (far = 0): nearest = max.
     const float2 jitter = g_Jitter * g_Params.x;
+    const float3 dx = float3(-1.0, 0.0, 1.0) - jitter.x, dy = float3(-1.0, 0.0, 1.0) - jitter.y;
+    const float3 wideX = exp(-2.29 * dx * dx), wideY = exp(-2.29 * dy * dy);
+    const float3 tightX = exp(-4.0 * dx * dx), tightY = exp(-4.0 * dy * dy);
     float4 curRaw = 0.0;
-    float4 curSum = 0.0;
-    float curWeight = 0.0;
+    float4 curSum = 0.0, curSumTight = 0.0;
+    float curWeight = 0.0, curWeightTight = 0.0;
     float3 m1 = 0.0, m2 = 0.0;
     float3 lo = 1e9, hi = -1e9;
     float nearest = -1.0;
@@ -207,17 +275,19 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float4 sample = current.Load(int3(q, 0));
             if (x == 0 && y == 0)
                 curRaw = sample;
-            const float2 d = float2(x, y) - jitter;
-            const float w = exp(-2.29 * dot(d, d));
+            const float w = wideX[x + 1] * wideY[y + 1];
             curSum += sample * w;
             curWeight += w;
+            // The same with a tighter kernel, for a moving image (see curFiltered).
+            const float tight = tightX[x + 1] * tightY[y + 1];
+            curSumTight += sample * tight;
+            curWeightTight += tight;
             const float3 c = RgbToYCoCg(sample.rgb);
             m1 += c;
             m2 += c * c;
             lo = min(lo, c);
             hi = max(hi, c);
             const float depthValue = depth.Load(int3(q, 0)).r;
-            dynamic = dynamic || (stencil.Load(int3(q, 0)).r & 3) != 0;
             if (depthValue > nearest)
             {
                 nearest = depthValue;
@@ -225,9 +295,13 @@ PSOutput shaderMain(in float4 position : SV_Position)
             }
         }
     }
-    const float4 curFiltered = float4(max(curSum.rgb / curWeight, 0.0), curRaw.a);
+    // A character or vehicle here, or its outline: the nearest of the 3x3 belongs to it then (all
+    // nine stencil texels were a third of the pass's time).
+    dynamic = MovesOnItsOwn(stencil.Load(int3(p, 0)).r) || (any(nearestP != p) && MovesOnItsOwn(stencil.Load(int3(nearestP, 0)).r));
+    float4 curFiltered = float4(max(curSum.rgb / curWeight, 0.0), curRaw.a);
 
     PSOutput output;
+    output.box = PackBox(lo, hi, nearest, nearestP - p);
     output.color = curFiltered;
     output.history = float4(curFiltered.rgb, 0.0); // alpha: a character or vehicle was here (see below)
 
@@ -235,7 +309,8 @@ PSOutput shaderMain(in float4 position : SV_Position)
     bool used = false;
     if ((flags & TAA_FLAG_RESET) == 0 && all(p >= int2(0, 0)) && all(p < g_Size.xy))
     {
-        const float2 prevPx = Reproject(nearestP, nearest) + float2(p - nearestP);
+        const float4 world = WorldPosition(nearestP, nearest);
+        const float2 prevPx = PreviousPixel(ViewProject(0, world)) + float2(p - nearestP);
 
         // Camera reprojection only: above a velocity threshold the history is not trusted.
         const float velocity = length(float2(p) - prevPx);
@@ -248,6 +323,11 @@ PSOutput shaderMain(in float4 position : SV_Position)
             output.color = float4(v.rgb, 1.0);
             return output;
         }
+        // From one pixel of motion on, the tighter kernel: every new sample goes through the filter
+        // there, and the wide one softened the moving image. Still, the wide one is steadier.
+        curFiltered.rgb = lerp(curFiltered.rgb, max(curSumTight.rgb / curWeightTight, 0.0), saturate(velocity));
+        output.color = curFiltered;
+        output.history = float4(curFiltered.rgb, 0.0);
         if (velocity < g_Params.z && all(prevPx > float2(-1.0, -1.0)) && all(prevPx < float2(g_Size.xy)))
         {
             const float3 mean = m1 / 9.0;
@@ -261,15 +341,16 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // Sub-pixel detail against a bright background (fire escapes and beams against the
             // sky): in some jitter phases no sample of the 3x3 hits the line, the box holds only
             // the background, and the clip pulls the accumulated average down to it; the next
-            // phases pull it back up, so the output follows the phase cycle - the shimmer. With
-            // the camera still, the box also spans the 3x3 of the previous frames' snapshots
-            // (g_UnionFrames of them): a line this phase misses was hit by one of the last three,
-            // so its average stays, and a character that moves keeps its old colours allowed for
-            // three frames at most. (A clip distance learned over ~2 s did the first part too, but
-            // a character's swaying edges trained it just like the jitter does: trails that took
-            // ~40 frames to fade.) Moving, the snapshots no longer line up with this frame.
-            // Characters and vehicles (the game's G-buffer stencil: bit 0 pedestrian, bit 1 vehicle;
-            // its own motion blur reads the same flags) move on their own, which the camera
+            // phases pull it back up, so the output follows the phase cycle - the shimmer. So the
+            // box also spans the 3x3 of the previous frames: a line this phase misses
+            // was hit by one of the last ones, so its average stays, and a character that moves
+            // keeps its old colours allowed for three frames at most. (A clip distance learned over
+            // ~2 s did the first part too, but a character's swaying edges trained it just like the
+            // jitter does: trails that took ~40 frames to fade.) With the camera moving, each
+            // box is read where this pixel's world position was in that frame: far wires,
+            // poles and railings are exactly what flickers while walking or turning.
+            // Characters and vehicles (MovesOnItsOwn; the game's own motion blur reads the
+            // same stencil) move on their own, which the camera
             // reprojection cannot follow: their history is last frame's pose. Clipped into the 3x3
             // box it survives wherever old and new colours are alike (an arm over the jacket, the
             // jacket's edge over a similar wall) and faded at the still-scene rate: the smear of
@@ -280,26 +361,40 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const bool moving = g_DynamicBlend >= 0.0 && (dynamic || wasDynamic);
 
             float3 unionLo = clipLo, unionHi = clipHi;
-            if (velocity < 0.5 && !moving)
+            // The union only widens the box: where the history fits this frame's already, it would
+            // change nothing (most of the image).
+            if (!moving && (any(histRaw < clipLo) || any(histRaw > clipHi)))
             {
-                const int2 q0 = clamp(int2(round(prevPx)), int2(0, 0), maxP);
-                [unroll]
-                for (uint k = 0; k < 3; k++)
+                const bool still = velocity < 0.5;
+                const uint unionFrames = still ? g_UnionFrames : min(g_UnionFrames, g_UnionFramesMoving);
+                [loop]
+                for (uint k = 0; k < unionFrames; k++)
                 {
-                    if (k < g_UnionFrames)
+                    const float4 clip = ViewProject(k, world);
+                    const float2 previousPx = k == 0 ? prevPx : PreviousPixel(clip) + float2(p - nearestP);
+                    const int2 q0 = clamp(int2(round(previousPx)), int2(0, 0), maxP);
+                    float3 frameLo, frameHi;
+                    float occluder; // the nearest depth there, and where
+                    int2 occluderOffset;
+                    UnpackBox(g_UintTexture2DDescriptorHeap[k == 0 ? g_BoxDescriptors.x : k == 1 ? g_BoxDescriptors.y : g_BoxDescriptors.z].Load(int3(q0, 0)),
+                        frameLo, frameHi, occluder, occluderOffset);
+                    // Something nearer than this pixel was there: a wire this frame's jitter
+                    // missed, or a pole that has moved on and uncovered this pixel, whose colour
+                    // would stay as a ghost beside it. A wire that is still here was, at its own
+                    // depth, where it was found; the pole was not. Then the whole box is left
+                    // out, and not only its nearer texels, because the game's distance blur spreads a
+                    // surface's colour past its depth edge.
+                    const float expected = clip.z / max(clip.w, 1e-6) * g_CurZScale.x + g_CurZScale.y;
+                    bool uncovered = false;
+                    if (occluder > expected * 1.1 + 1e-5)
                     {
-                        Texture2D<float4> previous = g_Texture2DDescriptorHeap[k == 0 ? g_Previous.x : k == 1 ? g_Previous.y : g_Previous.z];
-                        [unroll]
-                        for (int y = -1; y <= 1; y++)
-                        {
-                            [unroll]
-                            for (int x = -1; x <= 1; x++)
-                            {
-                                const float3 c = RgbToYCoCg(previous.Load(int3(clamp(q0 + int2(x, y), int2(0, 0), maxP), 0)).rgb);
-                                unionLo = min(unionLo, c);
-                                unionHi = max(unionHi, c);
-                            }
-                        }
+                        const float2 here = PreviousPixel(ViewProject(k, WorldPosition(p, occluder)));
+                        uncovered = length(here - float2(q0 + occluderOffset)) > 1.5;
+                    }
+                    if (!uncovered)
+                    {
+                        unionLo = min(unionLo, frameLo);
+                        unionHi = max(unionHi, frameHi);
                     }
                 }
             }
