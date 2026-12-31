@@ -20,6 +20,11 @@ namespace GTA4Controls
     // The player drives a vehicle.
     bool IsPlayerDriving();
 
+    // The action whose key stands for a button of the scripts' pad (PAD_BUTTON number, 4..19): the one
+    // the pad's standard layout gives that button in the pause menu, in a vehicle or on foot. Its key
+    // is what the prompts show and what presses the button for the mission scripts.
+    uint32_t ScriptButtonAction(uint32_t button, bool menu, bool driving);
+
     // The first key or button bound to an action (its INPUT_* index), or empty. Any thread.
     std::string FirstInput(uint32_t action);
 

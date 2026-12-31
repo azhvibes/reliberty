@@ -2585,4 +2585,23 @@ functions have the same instructions (`recomp/config/eflc-us/`).
   which a pad's gyro may be driving. Without a pad, the keyboard. `[Input] ButtonPrompts` fixes one.
 - **Looking at a text without playing to it** (dev builds): the live file `script_cmd` with
   `PRINT_STRING_WITH_LITERAL_STRING_NOW "STRING" "Press ~INPUT_PICKUP~ ~PAD_A~" 60000 1`. Keep it short: a text of
-  about 150 characters crashes GTA IV, with its own prompts as well.
+  119 characters crashes GTA IV, with its own prompts as well. The game's own, up to 257 long, are fine:
+  `PRINT_HELP_FOREVER "WD_BODY"`.
+- **The keys work where the scripts read the pad.** A key prompt for `~PAD_X~` or a stick would be a lie
+  if only the pad moved it, and the scripts read far more than the d-pad, A and B (which keys pressed
+  since issue #10): darts, pool, vendors, wardrobes, taxis, the strip club, vigilante and most friend
+  activities use LB / LT / RB / RT / X / Y / Back / R3, and 32 scripts of GTA IV, 66 of TLAD and 53 of
+  TBoGT read the sticks. `GTA4Controls::ScriptButtonAction` gives the action whose key stands for each
+  button (pause menu, vehicle, on foot), for the prompts and for `sub_82592940` / `sub_82592AA0` alike.
+  In a vehicle Pickup's key presses LB too. `IS_CONTROL_PRESSED` and `IS_CONTROL_JUST_PRESSED` read CControl
+  and worked, but for the menu actions 79-84, which keys press in the pause menu only: the scripts now see
+  those too (`sub_82592F40` / `sub_82592FB8`; the TV's volume is 83 / 84).
+- **Sticks.** `GET_POSITION_OF_ANALOGUE_STICKS` (`sub_82593668`) and buttons 0-3 read -128..127, right and
+  down positive, 0 inside the dead zone. The movement keys (in a vehicle steering and lean) are the left
+  one, the look keys and the mouse the right one. The mouse counts only while the keyboard is the device
+  in use: next to a pad it may be a gyro, which must not push the scripts' stick.
+- **Two CControls a frame.** `sub_821EEA40` runs twice a frame for pad 0: the player's CControl
+  (`0x82ACC138`), then the one at +4220. The scripts' pad moves on with the first only. It used to do so with
+  both, which made `IS_BUTTON_JUST_PRESSED` false for every key (0 of 46 reads under quick taps, 9 of 46 now).
+- **Reading what a script sees** (dev builds): `script_cmd` with `IS_BUTTON_PRESSED 0 14` or
+  `GET_POSITION_OF_ANALOGUE_STICKS 0 &i &i &i &i`, with keys held by `AUTOKEY`.

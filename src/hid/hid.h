@@ -43,6 +43,8 @@ namespace hid
     // keyboard, a pad button or stick back to the pad. The mouse and the gyro switch nothing: they
     // are used together with a pad (gyro as mouse). Without a pad it is the keyboard. Any thread.
     EPromptDevice GetPromptDevice();
+    // The keyboard is the device used last, or the only one, whatever ButtonPrompts says. Any thread.
+    bool IsKeyboardInUse();
     // The same for the pad alone, whether or not the keyboard was used last.
     bool PadHasPlayStationButtons();
 
@@ -70,6 +72,10 @@ namespace hid
     // input. Deltas that no camera takes (menus, cutscenes) are dropped instead of piling up.
     void AddLookDelta(float yaw, float pitch);
     bool TakeLookDelta(float& yaw, float& pitch);
+
+    // The same movement for the mission scripts' right stick (patches/gta4_controls.cpp), whether or
+    // not a camera takes it: nothing while a pad is the device in use, as the mouse may be its gyro.
+    bool TakeScriptLookDelta(float& yaw, float& pitch);
 
     // Native gyro aim (hid/gyro.cpp), in the same units; only the aiming cameras take it, so it
     // turns nothing else.

@@ -20,6 +20,10 @@
 // sub_82592940 / sub_82592AA0). The button numbers are the PAD_BUTTON order of the scripts (8-11
 // the d-pad, 16 A, 17 B). The menu arrows, accept and cancel keys press those buttons for the scripts
 // only, so the actions the pad layout gives A, B and the d-pad (sprint, reload, weapons) stay off.
+// The other buttons are pressed by the key of the action they have on the pad (kScriptButtons), the
+// one the prompts show. The sticks (0-3, and GET_POSITION_OF_ANALOGUE_STICKS) follow the movement
+// keys, in a vehicle the steering ones, and the look keys and the mouse. Darts, pool, vendors,
+// wardrobes, taxis and many missions need them.
 //
 // Drive-by aim (issue #10): the pad's drive-by aims and fires while VEH_ATTACK is held. In a vehicle,
 // sub_82442D38(ped) (the trigger held) starts the drive-by and keeps it aiming; the drive-by task
@@ -105,16 +109,30 @@ namespace
         return vehicle != 0 && load(vehicle + kVehicleDriver) == ped;
     }
 
-    // The script pad's button (PAD_BUTTON number) each menu action presses for the scripts.
-    constexpr std::pair<uint32_t, uint32_t> kScriptButtons[] =
+    // The actions that press the script pad's buttons 4..19 (PAD_BUTTON numbers), by where the player is.
+    struct ScriptButton { uint32_t menu, onFoot, inVehicle; };
+    constexpr uint32_t kFirstScriptButton = 4;
+    constexpr ScriptButton kScriptButtons[] =
     {
-        { 64, 9 },  // MenuDown: d-pad down
-        { 65, 8 },  // MenuUp: d-pad up
-        { 66, 10 }, // MenuLeft: d-pad left
-        { 67, 11 }, // MenuRight: d-pad right
-        { 77, 16 }, // MenuAccept: A
-        { 78, 17 }, // MenuCancel: B
+        { 81, 23, 38 }, // 4 LB: MenuPrevTab, Pickup, VehAttack
+        { 83, 6, 41 },  // 5 LT: MenuLT, Aim, VehBrake
+        { 82, 28, 44 }, // 6 RB: MenuNextTab, Cover, VehHandbrake
+        { 84, 4, 40 },  // 7 RT: MenuRT, Attack, VehAccelerate
+        { 65, 65, 65 }, // 8 d-pad up: MenuUp
+        { 64, 64, 64 }, // 9 d-pad down: MenuDown
+        { 66, 66, 66 }, // 10 d-pad left: MenuLeft
+        { 67, 67, 67 }, // 11 d-pad right: MenuRight
+        { 76, 76, 76 }, // 12 Start: Pause
+        { 0, 0, 0 },    // 13 Back: NextCamera
+        { 79, 2, 42 },  // 14 X: MenuX, Jump, VehHeadlight
+        { 80, 3, 43 },  // 15 Y: MenuY, Enter, VehExit
+        { 77, 77, 77 }, // 16 A: MenuAccept
+        { 78, 78, 78 }, // 17 B: MenuCancel
+        { 20, 20, 54 }, // 18 L3: Duck, VehHorn
+        { 7, 7, 50 },   // 19 R3: LookBehind, VehLookBehind
     };
+    constexpr uint32_t kPickup = 23;
+    constexpr uint32_t kScriptLB = 4;
 
     // A binding's inputs: scancodes, mouse buttons (1..5), wheel directions.
     struct Input
@@ -289,6 +307,12 @@ namespace
     // whether Key_VehAim is held. Written by CControl::Update and read by the scripts and the
     // drive-by, all on the game thread.
     uint32_t g_scriptButtons = 0, g_scriptButtonsBefore = 0;
+    // The same for the menu actions that are off outside the pause menu (bit = the index - kMenuOnlyFirst):
+    // the TV's volume, for one.
+    uint32_t g_scriptMenuActions = 0, g_scriptMenuActionsBefore = 0;
+    // The script pad's sticks (left x, y, right x, y) the keys and mouse push: -128..127, down and
+    // right positive.
+    int32_t g_scriptSticks[4] = {};
     bool g_vehAim = false;
 
     // Testing aid: RELIBERTY_AUTOKEY=<start s>,<end s>,<action>[;...] holds an action (the names in
@@ -353,6 +377,12 @@ float GTA4Controls::MouseRadiansPerCount()
 {
     const float steps = std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f);
     return 0.002f * std::exp2((steps - 5.0f) / 2.5f);
+}
+
+uint32_t GTA4Controls::ScriptButtonAction(uint32_t button, bool menu, bool driving)
+{
+    const ScriptButton& actions = kScriptButtons[button - kFirstScriptButton];
+    return menu ? actions.menu : driving ? actions.inVehicle : actions.onFoot;
 }
 
 bool GTA4Controls::IsPlayerDriving()
@@ -427,9 +457,21 @@ void GTA4_InjectControls(PPCRegister& r31)
                 std::chrono::steady_clock::now().time_since_epoch()).count() - start) * 1e-9);
 
     g_padButtons = 0;
-    g_scriptButtonsBefore = g_scriptButtons;
-    g_scriptButtons = 0;
     g_vehAim = false;
+    // The game updates two CControls a frame for this pad, the player's first. The scripts' pad moves
+    // on with that one only: the other would end every press and mouse movement at once.
+    const bool scriptPad = control == GuestAddress(0x82ACC138);
+    float scriptYaw = 0.0f, scriptPitch = 0.0f;
+    bool scriptLook = false;
+    if (scriptPad)
+    {
+        g_scriptButtonsBefore = g_scriptButtons;
+        g_scriptButtons = 0;
+        g_scriptMenuActionsBefore = g_scriptMenuActions;
+        g_scriptMenuActions = 0;
+        std::fill(std::begin(g_scriptSticks), std::end(g_scriptSticks), 0);
+        scriptLook = hid::TakeScriptLookDelta(scriptYaw, scriptPitch);
+    }
     if (!GameWindow::s_isFocused && !Config::AllowBackgroundInput && autoKeySeconds < 0.0f)
         return;
     // The cheats and settings menus have the keyboard and mouse (their scrolling isn't kept for later either).
@@ -456,12 +498,14 @@ void GTA4_InjectControls(PPCRegister& r31)
     uint8_t* values = static_cast<uint8_t*>(g_memory.Translate(control + kActionsOffset));
     uint16_t padButtons = 0;
     uint32_t scriptButtons = 0;
+    float scriptSticks[4] = {}; // -1..1
+    const bool driving = PlayerDriving();
 
     // While driving, the keys of the vehicle's steering and lean / pitch (Keypad 8 by default) don't
     // also press the phone and menu arrows (Keypad 8 is also Up): flying forward would take out the
     // phone. A key held that way stays off until released, so leaving the vehicle doesn't press it.
     std::vector<const std::vector<Input>*> vehicleMoves;
-    if (!menu && PlayerDriving())
+    if (!menu && driving)
         for (size_t i = 0; i < std::size(kActions); i++)
             if (kActions[i].index >= kVehMoveFirst && kActions[i].index <= kVehMoveLast)
                 vehicleMoves.push_back(&bindings.actions[i]);
@@ -474,7 +518,11 @@ void GTA4_InjectControls(PPCRegister& r31)
         if (menu && !frontend)
             continue;
         if (!menu && action.index >= kMenuOnlyFirst && action.index <= kMenuOnlyLast)
+        {
+            if (scriptPad && (input.Pressed(bindings.actions[i]) || (autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds))))
+                g_scriptMenuActions |= 1u << (action.index - kMenuOnlyFirst);
             continue;
+        }
         const bool dpad = action.index == kPhoneTakeOut || action.index == kPhonePutAway || (action.index >= 64 && action.index <= 67);
         bool pressed = input.Pressed(bindings.actions[i]);
         if (dpad)
@@ -492,9 +540,17 @@ void GTA4_InjectControls(PPCRegister& r31)
         if (!pressed && !(autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds)))
             continue;
 
-        for (const auto& [index, button] : kScriptButtons)
-            if (action.index == index)
+        for (uint32_t button = kFirstScriptButton; button < kFirstScriptButton + std::size(kScriptButtons); button++)
+            if (action.index == GTA4Controls::ScriptButtonAction(button, menu, driving))
                 scriptButtons |= 1u << button;
+        // Texts that name Pickup may belong to a script that reads LB, in a vehicle as well.
+        if (action.index == kPickup)
+            scriptButtons |= 1u << kScriptLB;
+        // Left, right, up, down.
+        if (const uint32_t direction = action.index - (driving ? kVehMoveFirst : kMoveFirst); direction < 4)
+            scriptSticks[direction / 2] += (direction & 1 ? 1.0f : -1.0f) * (walk ? 0.5f : 1.0f);
+        if (const uint32_t direction = action.index - kLookLeft; direction < 4)
+            scriptSticks[2 + direction / 2] += direction & 1 ? 1.0f : -1.0f;
         if (action.index == kPhoneTakeOut)
             padButtons |= XAMINPUT_GAMEPAD_DPAD_UP;
         else if (action.index == kPhonePutAway)
@@ -523,7 +579,8 @@ void GTA4_InjectControls(PPCRegister& r31)
         scriptButtons &= ~(1u << 8);
     if (padButtons & XAMINPUT_GAMEPAD_DPAD_DOWN)
         scriptButtons &= ~(1u << 9);
-    g_scriptButtons = scriptButtons;
+    if (scriptPad)
+        g_scriptButtons = scriptButtons;
     g_vehAim = !menu && (input.Pressed(bindings.vehAim) || (autoKeySeconds >= 0.0f && AutoKeyHeld("VehAim", autoKeySeconds)));
 
     // Mouse look where no camera takes it 1:1.
@@ -531,6 +588,13 @@ void GTA4_InjectControls(PPCRegister& r31)
     const auto now = std::chrono::steady_clock::now();
     const float seconds = std::chrono::duration<float>(now - s_previous).count();
     s_previous = now;
+    if (!menu && Config::MouseLook && scriptLook)
+    {
+        scriptSticks[2] += LookDeflection(scriptYaw, seconds);
+        scriptSticks[3] -= LookDeflection(scriptPitch, seconds);
+    }
+    for (size_t i = 0; scriptPad && i < std::size(scriptSticks); i++)
+        g_scriptSticks[i] = int32_t(std::lround(std::clamp(scriptSticks[i] * 128.0f, -128.0f, 127.0f)));
     if (!menu && Config::MouseLook && !GTA4_CameraLookActive())
     {
         float yaw, pitch;
@@ -548,6 +612,15 @@ void GTA4_InjectControls(PPCRegister& r31)
     }
 }
 
+namespace
+{
+    // A stick of the script pad: the keys' or mouse's value when it is further out than the pad's.
+    int32_t ScriptStick(uint32_t axis, int32_t pad)
+    {
+        return std::abs(g_scriptSticks[axis]) > std::abs(pad) ? g_scriptSticks[axis] : pad;
+    }
+}
+
 // IS_BUTTON_PRESSED and GET_PAD_STATE: sub_82592940(pad, button) returns the button's value in the
 // script pad. Pads 0-3 all read the player's pad.
 extern "C" PPC_FUNC(__imp__sub_82592940);
@@ -555,7 +628,9 @@ PPC_FUNC(sub_82592940)
 {
     const uint32_t pad = ctx.r3.u32, button = ctx.r4.u32;
     __imp__sub_82592940(ctx, base);
-    if (ctx.r3.u32 == 0 && pad < 4 && button < 32 && (g_scriptButtons >> button & 1) != 0)
+    if (pad < 4 && button < 4)
+        ctx.r3.s64 = ScriptStick(button, ctx.r3.s32);
+    else if (ctx.r3.u32 == 0 && pad < 4 && button < 32 && (g_scriptButtons >> button & 1) != 0)
         ctx.r3.u64 = 255;
 }
 
@@ -568,6 +643,45 @@ PPC_FUNC(sub_82592AA0)
     __imp__sub_82592AA0(ctx, base);
     if ((ctx.r3.u32 & 0xFF) == 0 && pad < 4 && button < 32 && ((g_scriptButtons & ~g_scriptButtonsBefore) >> button & 1) != 0)
         ctx.r3.u64 = 1;
+}
+
+// IS_CONTROL_PRESSED and IS_CONTROL_JUST_PRESSED: sub_82592F40 / sub_82592FB8(which CControl, action).
+extern "C" PPC_FUNC(__imp__sub_82592F40);
+PPC_FUNC(sub_82592F40)
+{
+    const uint32_t action = ctx.r4.u32 - kMenuOnlyFirst;
+    __imp__sub_82592F40(ctx, base);
+    if (action < 32 && (g_scriptMenuActions >> action & 1) != 0)
+        ctx.r3.u64 = 1;
+}
+
+extern "C" PPC_FUNC(__imp__sub_82592FB8);
+PPC_FUNC(sub_82592FB8)
+{
+    const uint32_t action = ctx.r4.u32 - kMenuOnlyFirst;
+    __imp__sub_82592FB8(ctx, base);
+    if (action < 32 && ((g_scriptMenuActions & ~g_scriptMenuActionsBefore) >> action & 1) != 0)
+        ctx.r3.u64 = 1;
+}
+
+// GET_POSITION_OF_ANALOGUE_STICKS(pad, &left x, &left y, &right x, &right y); r3 is the call context,
+// +8 the arguments.
+extern "C" PPC_FUNC(__imp__sub_82593668);
+PPC_FUNC(sub_82593668)
+{
+    const uint32_t* arguments = static_cast<const uint32_t*>(g_memory.Translate(
+        ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(ctx.r3.u32 + 8)))));
+    uint32_t values[5];
+    for (size_t i = 0; i < std::size(values); i++)
+        values[i] = ByteSwap(arguments[i]);
+    __imp__sub_82593668(ctx, base);
+    if (int32_t(values[0]) >= 4)
+        return;
+    for (uint32_t axis = 0; axis < 4; axis++)
+    {
+        uint32_t* out = static_cast<uint32_t*>(g_memory.Translate(values[1 + axis]));
+        *out = ByteSwap(uint32_t(ScriptStick(axis, int32_t(ByteSwap(*out)))));
+    }
 }
 
 PPC_EXTERN_FUNC(sub_823C6AB0); // the ped's CControl when it is the local player's ped, else 0

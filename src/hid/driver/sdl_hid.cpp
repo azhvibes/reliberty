@@ -239,6 +239,11 @@ hid::EPromptDevice hid::GetPromptDevice()
     }
 }
 
+bool hid::IsKeyboardInUse()
+{
+    return g_keyboardUsed.load(std::memory_order_relaxed) || g_padPrompts.load(std::memory_order_relaxed) == EPromptDevice::Keyboard;
+}
+
 bool hid::PadHasPlayStationButtons()
 {
     const EPromptDevice pad = g_padPrompts.load(std::memory_order_relaxed);

@@ -48,12 +48,9 @@ namespace
     // INPUT_* indices (gta4_actions.inl).
     enum Action : uint32_t
     {
-        kNextCamera = 0, kJump = 2, kEnter = 3, kAttack = 4, kAim = 6, kLookBehind = 7, kMoveLeft = 12, kMoveRight = 13,
-        kMoveUp = 14, kMoveDown = 15, kLookLeft = 16, kLookDown = 19, kDuck = 20, kPickup = 23, kCover = 28,
-        kVehGunLeft = 34, kVehGunDown = 37, kVehAttack = 38, kVehAccelerate = 40, kVehBrake = 41, kVehHeadlight = 42,
-        kVehExit = 43, kVehHandbrake = 44, kVehLookBehind = 50, kVehHorn = 54, kMenuDown = 64, kMenuUp = 65,
-        kMenuLeft = 66, kMenuRight = 67, kPause = 76, kMenuAccept = 77, kMenuCancel = 78, kMenuX = 79, kMenuY = 80,
-        kMenuPrevTab = 81, kMenuNextTab = 82, kMenuLT = 83, kMenuRT = 84, kActionCount = 86
+        kMoveLeft = 12, kMoveRight = 13, kMoveUp = 14, kMoveDown = 15, kLookLeft = 16, kLookDown = 19,
+        kVehMoveLeft = 30, kVehMoveRight = 31, kVehMoveUp = 32, kVehMoveDown = 33, kVehGunLeft = 34, kVehGunDown = 37,
+        kMenuDown = 64, kMenuUp = 65, kMenuLeft = 66, kMenuRight = 67, kPause = 76, kActionCount = 86
     };
 
     uint32_t Load(uint32_t address) { return ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(address))); }
@@ -212,13 +209,14 @@ namespace
         return merge ? merged : apart;
     }
 
-    // The texts name a pad button where the script or the game reads just that; the key is the one of
-    // the action the button has in the pad's standard layout.
+    // The texts name a pad button where the script or the game reads just that; the key is the one that
+    // presses it for the scripts (gta4_controls.cpp).
     std::string KeyboardGlyph(int32_t button)
     {
         const bool menu = GTA4Controls::IsPauseMenuActive(), driving = !menu && GTA4Controls::IsPlayerDriving();
-        const auto action = [&](uint32_t inMenu, uint32_t onFoot, uint32_t inVehicle) { return ActionGlyph(menu ? inMenu : driving ? inVehicle : onFoot); };
-        const uint32_t up = menu ? kMenuUp : kMoveUp, down = menu ? kMenuDown : kMoveDown, left = menu ? kMenuLeft : kMoveLeft, right = menu ? kMenuRight : kMoveRight;
+        const auto pad = [&](uint32_t scriptButton) { return ActionGlyph(GTA4Controls::ScriptButtonAction(scriptButton, menu, driving)); };
+        const uint32_t up = menu ? kMenuUp : driving ? kVehMoveUp : kMoveUp, down = menu ? kMenuDown : driving ? kVehMoveDown : kMoveDown;
+        const uint32_t left = menu ? kMenuLeft : driving ? kVehMoveLeft : kMoveLeft, right = menu ? kMenuRight : driving ? kVehMoveRight : kMoveRight;
         switch (button)
         {
         case Up: case DpadUp: return ActionGlyph(kMenuUp);
@@ -235,7 +233,7 @@ namespace
         case LStickAll: return DirectionsGlyph({ up, left, down, right });
         case LStickUpDown: return DirectionsGlyph({ up, down });
         case LStickLeftRight: return DirectionsGlyph({ left, right });
-        case LStickNone: return ActionGlyph(driving ? kVehHorn : kDuck);
+        case LStickNone: return pad(18);
         case RStickUp: return "mouse:U";
         case RStickDown: return "mouse:D";
         case RStickLeft: return "mouse:L";
@@ -243,17 +241,17 @@ namespace
         case RStickAll: return "mouse:UDLR";
         case RStickUpDown: return "mouse:UD";
         case RStickLeftRight: return "mouse:LR";
-        case RStickNone: return ActionGlyph(driving ? kVehLookBehind : kLookBehind);
-        case A: case AcceptButton: return ActionGlyph(kMenuAccept);
-        case B: case CancelButton: return ActionGlyph(kMenuCancel);
-        case X: return action(kMenuX, kJump, kVehHeadlight);
-        case Y: return action(kMenuY, kEnter, kVehExit);
-        case LB: return action(kMenuPrevTab, kPickup, kVehAttack);
-        case RB: return action(kMenuNextTab, kCover, kVehHandbrake);
-        case LT: return action(kMenuLT, kAim, kVehBrake);
-        case RT: return action(kMenuRT, kAttack, kVehAccelerate);
-        case Start: return ActionGlyph(kPause);
-        case Back: return ActionGlyph(kNextCamera);
+        case RStickNone: return pad(19);
+        case A: case AcceptButton: return pad(16);
+        case B: case CancelButton: return pad(17);
+        case X: return pad(14);
+        case Y: return pad(15);
+        case LB: return pad(4);
+        case RB: return pad(6);
+        case LT: return pad(5);
+        case RT: return pad(7);
+        case Start: return pad(12);
+        case Back: return pad(13);
         default: return {};
         }
     }
