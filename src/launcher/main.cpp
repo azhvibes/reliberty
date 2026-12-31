@@ -412,7 +412,7 @@ namespace
         const bool mouseMoved = ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f;
         for (size_t i = 0; i < options.size(); i++)
         {
-            const Rect row{ margin - 24.0f, top + 44.0f + 84.0f * float(i), 540.0f, 84.0f };
+            const Rect row{ margin - 24.0f, top + 44.0f + 70.0f * float(i), 540.0f, 70.0f };
             const bool clicked = c.Clicked(row);
             if ((mouseMoved && c.Hovered(row)) || clicked)
                 g_option = int(i);
