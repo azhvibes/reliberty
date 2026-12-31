@@ -117,7 +117,7 @@ jobs:
           cd release
           sha256sum reliberty-builder-* > SHA256SUMS
           cat SHA256SUMS
-          body="Linux x86_64: the .AppImage (make it executable, then run it). Windows x64: the .exe (the first start unpacks it, a few seconds). Both build the game from your copy of GTA IV (Xbox 360); see docs/builder.md."
+          body="Linux x86_64: the .AppImage (make it executable, then run it). Windows x64: the .exe (the first start unpacks it, a few seconds). Both build the games from your copies of GTA IV and Episodes from Liberty City (Xbox 360; the Episodes are experimental); see docs/builder.md."
           release=$(jq -n --arg tag "$TAG" --arg body "$body" \
               '{tag_name: $tag, name: $tag, body: $body, draft: true, prerelease: ($tag | test("-")), generate_release_notes: true}' |
             curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \

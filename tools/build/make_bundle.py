@@ -2,15 +2,17 @@
 """Packs the engine bundle for reliberty-builder (issue #75; run by container-build.sh --bundle).
 
 The bundle is everything the player's machine needs besides a compiler and the game files: the
-engine and its libraries, the code-generation tools, the recomp configuration, the headers the
-generated code includes, and manifest.toml with the command templates to compile the generated
-code and link the game. Both templates come from the build's own commands (compile_commands.json
-for the placeholder recomp/bundle_probe.cpp, `ninja -t commands` for the never-built executable),
+engine and its libraries, the code-generation tools, the recomp configuration of every supported
+game, the headers the generated code includes, and manifest.toml with the games and the command
+templates to compile the generated code and link a game. Both templates come from the build's own commands (compile_commands.json
+for the placeholder recomp/bundle_probe.cpp, `ninja -t commands` for the never-built executables),
 with build-tree paths replaced by placeholders:
 
   {bundle}   this bundle            {gen}      the code generated from the player's default.xex
   {source}   one generated file     {object}   its object file
   {objects}  all object files       {output}   the executable
+  {game}     the game's id: lib/<id>/libreliberty_game.a and recomp/<id>/ are per game, everything
+             else is shared (docs/building.md "The engine's libraries")
 
 Paths the rewriting does not know stop the script, so a change to the build is noticed here.
 
@@ -37,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 
 parser = argparse.ArgumentParser()
@@ -46,6 +49,7 @@ parser.add_argument("--preset", required=True)
 parser.add_argument("--host-bin", required=True, help="XenonRecomp, XenosRecomp, xex_tool, reliberty-builder(-cli)")
 parser.add_argument("--dxc", required=True, help="XenosRecomp's dxc-bin directory")
 parser.add_argument("--src", required=True, help="the repository")
+parser.add_argument("--game", action="append", required=True, help="a game id (a folder of recomp/config); repeatable")
 parser.add_argument("--toolchain", help="the LLVM to ship (llvm-mingw's Linux-hosted one); the build used it")
 parser.add_argument("--ship-toolchain", help="the same LLVM release hosted on the bundle's machine, if the build's is not")
 parser.add_argument("--archive", action="store_true",
@@ -138,65 +142,85 @@ if windows:
     copy_headers(os.path.join(src, "toolchains/mingw-compat"), "include/mingw-compat")
 
 # --- Link template: the executable's command; archives from the build tree go into lib/.
-commands = subprocess.run(["ninja", "-C", build, "-t", "commands", "src/" + ("reliberty.exe" if windows else "reliberty")],
-                          check=True, capture_output=True, text=True).stdout.splitlines()
-link_args = shlex.split(commands[-1])
-if link_args[:2] == [":", "&&"]:
-    link_args = link_args[2:]
-if link_args[-2:] == ["&&", ":"]:
-    link_args = link_args[:-2]
-link_command = compiler(link_args[0])
 libraries = {}
-i = 1
-while i < len(link_args):
-    arg = link_args[i]
-    nxt = link_args[i + 1] if i + 1 < len(link_args) else ""
-    if arg == "-Xlinker" and nxt.startswith("--dependency-file="):
-        i += 2
-        continue
-    if arg.startswith("-Wl,--out-implib,"):
-        # CMake's import library for a Windows executable: nothing links against the game.
+
+
+def link_arguments(game):
+    """The command that would link reliberty-<game>, as the build has it."""
+    commands = subprocess.run(["ninja", "-C", build, "-t", "commands", f"src/reliberty-{game}" + (".exe" if windows else "")],
+                              check=True, capture_output=True, text=True).stdout.splitlines()
+    arguments = shlex.split(commands[-1])
+    if arguments[:2] == [":", "&&"]:
+        arguments = arguments[2:]
+    if arguments[-2:] == ["&&", ":"]:
+        arguments = arguments[:-2]
+    return arguments
+
+
+def link_template(game, link_args):
+    game_dir = os.path.join(build, "src/games", game)
+    link_command = compiler(link_args[0])
+    i = 1
+    while i < len(link_args):
+        arg = link_args[i]
+        nxt = link_args[i + 1] if i + 1 < len(link_args) else ""
+        if arg == "-Xlinker" and nxt.startswith("--dependency-file="):
+            i += 2
+            continue
+        if arg.startswith("-Wl,--out-implib,"):
+            # CMake's import library for a Windows executable: nothing links against the game.
+            i += 1
+            continue
+        if arg == "-isystem":
+            # A compile flag (CMAKE_CXX_FLAGS reaches the link too); nothing for the linker.
+            i += 2
+            continue
+        if arg == "-o":
+            link_command += ["-o", "{output}"]
+            i += 2
+            continue
+        if arg.endswith("reliberty.cpp.o") or arg.endswith("reliberty.cpp.obj"):
+            i += 1
+            continue
+        if os.path.basename(arg) in ("libreliberty_recomp.a", "reliberty_recomp.lib"):
+            link_command.append("{objects}")
+            i += 1
+            continue
+        if arg.endswith(".a") or arg.endswith(".lib"):
+            path = os.path.normpath(arg if os.path.isabs(arg) else os.path.join(build, arg))
+            if not path.startswith(build):
+                fail(f"archive outside the build tree in the link command: {arg}")
+            per_game = os.path.dirname(path) == game_dir
+            name = os.path.join("lib", game if per_game else "", os.path.basename(path))
+            if libraries.setdefault(name, path) != path:
+                fail(f"two archives named {name}")
+            link_command.append("{bundle}/lib/" + ("{game}/" if per_game else "") + os.path.basename(path))
+            i += 1
+            continue
+        if os.path.isabs(arg) and ".so" in os.path.basename(arg):
+            # A system library by path (CMake's find_package): by name, so the player's own copy is used.
+            name = os.path.basename(arg)
+            link_command.append("-l" + name[3:name.index(".so")])
+            i += 1
+            continue
+        if src in arg or build in arg:
+            fail(f"build-tree path in the link command: {arg}")
+        link_command.append(arg)
         i += 1
-        continue
-    if arg == "-isystem":
-        # A compile flag (CMAKE_CXX_FLAGS reaches the link too); nothing for the linker.
-        i += 2
-        continue
-    if arg == "-o":
-        link_command += ["-o", "{output}"]
-        i += 2
-        continue
-    if arg.endswith("reliberty.cpp.o") or arg.endswith("reliberty.cpp.obj"):
-        i += 1
-        continue
-    if os.path.basename(arg) in ("libreliberty_recomp.a", "reliberty_recomp.lib"):
-        link_command.append("{objects}")
-        i += 1
-        continue
-    if arg.endswith(".a") or arg.endswith(".lib"):
-        path = arg if os.path.isabs(arg) else os.path.join(build, arg)
-        if not path.startswith(build):
-            fail(f"archive outside the build tree in the link command: {arg}")
-        name = os.path.basename(path)
-        if name in libraries and libraries[name] != path:
-            fail(f"two archives named {name}")
-        libraries[name] = path
-        copy(path, os.path.join("lib", name))
-        link_command.append("{bundle}/lib/" + name)
-        i += 1
-        continue
-    if os.path.isabs(arg) and ".so" in os.path.basename(arg):
-        # A system library by path (CMake's find_package): by name, so the player's own copy is used.
-        name = os.path.basename(arg)
-        link_command.append("-l" + name[3:name.index(".so")])
-        i += 1
-        continue
-    if src in arg or build in arg:
-        fail(f"build-tree path in the link command: {arg}")
-    link_command.append(arg)
-    i += 1
-if "{objects}" not in link_command:
-    fail("reliberty_recomp is not in the link command")
+    if "{objects}" not in link_command:
+        fail("reliberty_recomp is not in the link command")
+    if not any("{game}" in arg for arg in link_command):
+        fail(f"{game}'s own library is not in the link command")
+    return link_command
+
+
+link_args = link_arguments(args.game[0])
+link_command = link_template(args.game[0], link_args)
+for game in args.game[1:]:
+    if link_template(game, link_arguments(game)) != link_command:
+        fail(f"{game} does not link like {args.game[0]}: the manifest has one link command for all games")
+for name, path in libraries.items():
+    copy(path, name)
 
 # --- Toolchain and sysroot.
 if toolchain and windows:
@@ -226,7 +250,7 @@ if toolchain and windows:
     probe_source = os.path.join(work, "includes.cpp")
     open(probe_source, "w").write('#include <ppc/ppc_context.h>\n#include <shader/shader_cache.h>\n#include <cmath>\n')
     flags = [a for a in compile_command[1:] if a not in ("-c", "{source}", "-o", "{object}")]
-    flags = [a.replace("{gen}", os.path.join(build, "src/engine-ppc")).replace("{bundle}", out) for a in flags]
+    flags = [a.replace("{gen}", os.path.join(build, "src/games", args.game[0])).replace("{bundle}", out) for a in flags]
     deps = subprocess.run(compile_args[:1] + flags + ["-M", probe_source], check=True, capture_output=True, text=True).stdout
     headers = 0
     for token in deps.replace("\\\n", " ").split():
@@ -273,7 +297,7 @@ elif toolchain:
     open(probe_source, "w").write('#include <ppc/ppc_context.h>\n#include <shader/shader_cache.h>\n#include <cmath>\n')
     flags = [a for a in compile_command[2:] if a not in ("-c", "{source}", "-o", "{object}")]
     # The engine's <ppc/...> headers stand in for the generated ones (the same includes).
-    flags = [a.replace("{gen}", os.path.join(build, "src/engine-ppc")).replace("{bundle}", out) for a in flags if not a.startswith("--sysroot")]
+    flags = [a.replace("{gen}", os.path.join(build, "src/games", args.game[0])).replace("{bundle}", out) for a in flags if not a.startswith("--sysroot")]
     deps = subprocess.run(compile_args[:1] + flags + ["-M", probe_source], check=True, capture_output=True, text=True).stdout
     for token in deps.replace("\\\n", " ").split():
         if token.startswith(("/usr/", "/lib")):
@@ -306,7 +330,8 @@ elif toolchain:
         copy(os.path.realpath(path), os.path.join("sysroot", path.lstrip("/")))
     print(f"make_bundle.py: sysroot: {len(system)} files")
 
-# --- Tools, recomp configuration, the engine's ppc_config.h (the ABI check).
+# --- Tools and each game's recomp configuration, with the ppc_config.h its library was compiled
+# against (the ABI check).
 host_bin = os.path.abspath(args.host_bin)
 exe = ".exe" if windows else ""
 for tool in ("XenonRecomp", "XenosRecomp", "xex_tool"):
@@ -322,14 +347,16 @@ if windows:
 else:
     for name in ("libdxcompiler.so", "libdxil.so"):
         copy(os.path.join(dxc, "lib/x64", name), os.path.join("tools/lib", name))
-copy(os.path.join(src, "recomp/config/gta4.toml"), "recomp/gta4.toml")
-copy(os.path.join(src, "recomp/config/gta4_switch_tables.toml"), "recomp/gta4_switch_tables.toml")
+games = []
+for game in args.game:
+    config = os.path.join(src, "recomp/config", game)
+    with open(os.path.join(config, "game.toml"), "rb") as file:
+        games.append({"id": game, **tomllib.load(file)})
+    for name in ("recomp.toml", "switch_tables.toml", "ppc_config.h"):
+        copy(os.path.join(config, name), os.path.join("recomp", game, name))
 copy(os.path.join(src, "tools/XenonRecomp/XenonUtils/ppc_context.h"), "recomp/ppc_context.h")
 copy(os.path.join(src, "tools/XenosRecomp/XenosRecomp/shader_common.h"), "recomp/shader_common.h")
-copy(os.path.join(src, "recomp/config/ppc_config.h"), "include/ppc/ppc_config.h")
 
-xex_sha1 = [line.strip() for line in open(os.path.join(src, "recomp/config/supported-xex.txt"))
-            if line.strip() and not line.startswith("#")]
 # The release's tag in CI (RELIBERTY_VERSION, e.g. v0.1.0), otherwise the commit.
 commit = os.environ.get("RELIBERTY_VERSION", "")
 if not commit:
@@ -343,19 +370,24 @@ def toml_array(items):
     return "[\n" + "".join(f"    {json.dumps(item)},\n" for item in items) + "]"
 
 
+def game_entry(game):
+    lines = ["[[game]]"] + [f"{key} = {json.dumps(value)}" for key, value in game.items()]
+    return "\n".join(lines)
+
+
+game_entries = "\n\n".join(game_entry(game) for game in games)
 manifest = f"""# reliberty engine bundle (tools/build/make_bundle.py). Paths are relative to this folder.
 [bundle]
 preset = {json.dumps(args.preset)}
 commit = {json.dumps(commit)}
 
-[game]
-xex_sha1 = {toml_array(xex_sha1)}
+{game_entries}
 
 [compile]
 command = {toml_array(compile_command)}
 
 [link]
-output = {json.dumps("reliberty" + exe)}
+output = {json.dumps("reliberty-{game}" + exe)}
 command = {toml_array(link_command)}
 
 [files]
@@ -363,11 +395,11 @@ xenon_recomp = "tools/XenonRecomp{exe}"
 xenos_recomp = "tools/XenosRecomp{exe}"
 xex_tool = "tools/xex_tool{exe}"
 tool_libraries = "{'tools' if windows else 'tools/lib'}"
-recomp_config = "recomp/gta4.toml"
-switch_tables = "recomp/gta4_switch_tables.toml"
+recomp_config = "recomp/{{game}}/recomp.toml"
+switch_tables = "recomp/{{game}}/switch_tables.toml"
 context_template = "recomp/ppc_context.h"
 shader_common = "recomp/shader_common.h"
-ppc_config = "include/ppc/ppc_config.h"
+ppc_config = "recomp/{{game}}/ppc_config.h"
 """
 open(os.path.join(out, "manifest.toml"), "w").write(manifest)
 

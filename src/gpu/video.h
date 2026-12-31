@@ -41,6 +41,9 @@ struct Video
     // Switch the internal resolution scale (1, 1.5, 2, 3) at the next frame boundary.
     static void RequestResolutionScale(float scale);
     static void ComputeViewportDimensions();
+    // A shader the game created (guest addresses): `container` has it, `object` is D3D's.
+    static void CheckGuestShader(uint8_t* base, uint32_t container, const char* kind);
+    static void RegisterGuestShader(uint8_t* base, uint32_t container, uint32_t object, uint32_t objectSize);
 };
 
 enum class Backend {

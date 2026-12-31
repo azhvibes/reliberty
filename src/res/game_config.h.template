@@ -1,0 +1,7 @@
+#pragma once
+
+// Written by src/CMakeLists.txt from recomp/config/@id@/game.toml.
+#define RELIBERTY_GAME_ID "@id@"
+#define RELIBERTY_GAME_TITLE "@title@"
+#define RELIBERTY_GAME_MEDIA_ID @media_id@
+#define RELIBERTY_GAME_IMAGE_SIZE @image_size@

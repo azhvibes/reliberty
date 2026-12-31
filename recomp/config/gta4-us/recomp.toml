@@ -1,0 +1,151 @@
+# GTA IV (Xbox 360) recompilation config
+# This is the main configuration file for XenonRecomp
+
+[main]
+file_path = "../private/default.xex"
+out_directory_path = "../ppc"
+switch_table_file_path = "./switch_tables.toml"
+
+# Optimizations - disabled until we have a working build
+skip_lr = false
+skip_msr = false
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+cr_as_local = true
+non_argument_as_local = false # needs funclet support: MSVC SEH funclets (e.g. sub_829A78CC) get the
+                              # parent frame in r12 and read the parent's r14-r31 directly
+non_volatile_as_local = false
+
+# Debug/scaling options
+verbose = true                       # Print progress messages
+progress_every = 1000                # Print progress every N functions
+skip_auto_discovery = false          # Set to true to skip .pdata and branch scanning
+cpp_chunk_functions = 256            # Functions per .cpp chunk (lower = less RAM, more files)
+disable_identical_file_check = true  # Skip file comparison to save RAM
+use_lightweight_analysis = true      # Use memory-efficient analysis (HIGHLY RECOMMENDED)
+max_functions_in_memory = 1000       # Max functions to hold during recompilation
+
+# Register save/restore function addresses
+# Found using FindPatterns tool on GTA IV XEX
+restgprlr_14_address = 0x8298EB30
+savegprlr_14_address = 0x8298EAE0
+restfpr_14_address = 0x8299015C
+savefpr_14_address = 0x82990110
+restvmx_14_address = 0x82990598
+savevmx_14_address = 0x82990300
+restvmx_64_address = 0x8299062C
+savevmx_64_address = 0x82990394
+
+# setjmp/longjmp addresses (if used by the game)
+# longjmp_address = 0x00000000
+# setjmp_address = 0x00000000
+
+# Explicit function boundaries for functions with jump tables
+# that XenonAnalyse couldn't detect correctly
+# Also includes functions that branch into other functions (tail call optimization)
+#
+# These are typically CRT string/memory functions with optimized loops
+# that share common loop bodies across multiple entry points
+functions = [
+    # strncmp-like function that branches into its own continuation
+    # sub_82990020 branches to loc_82990048 which is in sub_82990048
+    { address = 0x82990020, size = 0x50 }, # Covers 0x82990020 to 0x82990070
+    
+    # Memcpy-like functions with shared loop bodies
+    # sub_82990830 branches to 0x82990894 which is in sub_82990880
+    # These functions share control flow between multiple entry points
+    # Covering the range: 0x82990830 to 0x8299094C (and beyond)
+    { address = 0x82990830, size = 0x570 }, # Covers 0x82990830 to 0x82990DA0 (end of the shared block)
+    
+    # Additional memcpy functions (sub_8299094C through sub_82990CB8) have interrelated branches
+    # Covering the entire range: 0x8299094C to 0x82990CC8
+    { address = 0x8299094C, size = 0x454 }, # Covers 0x8299094C to 0x82990DA0
+
+    # Cross-entry branch targets inside the shared memcpy block. Each one is its own (overlapping)
+    # function running to the end of the block, so branches between entries become exact tail calls.
+    { address = 0x829908BC, size = 0x4E4 },
+    { address = 0x82990A78, size = 0x328 },
+    { address = 0x82990BA8, size = 0x1F8 },
+    { address = 0x82990CC8, size = 0xD8 },
+    { address = 0x82990CDC, size = 0xC4 },
+
+    # Leaf function without .pdata whose jump-table case block (0x8221E408) is placed after
+    # the blr at 0x8221E404 and branches back into the loop. Without this entry XenonAnalyse
+    # treats 0x8221E408 as a separate function and its analysis never terminates.
+    { address = 0x8221E318, size = 0x104 }, # Covers 0x8221E318 to 0x8221E41C
+
+    # Vtable method (vtable 0x8200DEEC slot 2, returns 51) placed after the jump table of
+    # sub_823A5EA0, inside that function's .pdata range, so XenonAnalyse never splits it out.
+    # Getting into a car calls it through the vtable.
+    { address = 0x823A61F8, size = 0x8 },
+]
+
+# Invalid instruction patterns to skip
+invalid_instructions = [
+    { data = 0x00000000, size = 4 }, # Padding
+]
+
+# Mid-asm hooks for intercepting game functions
+# Example:
+# [[midasm_hook]]
+# name = "MyHookFunction"
+# address = 0x82XXXXXX
+# registers = ["r3", "r4"]
+
+
+# Issue #7: skip buildings the game already removed (model index -1) that are still in a list
+# (src/patches/gta4_draw_distance.cpp). Crashed with raised prop draw distances.
+[[midasm_hook]]
+name = "GTA4_SkipRemovedEntity"
+address = 0x824E1FD0           # sub_824E1F48: lwzx r28,r10,r26 (model info lookup)
+registers = ["r31"]
+jump_address_on_true = 0x824E21D8
+
+[[midasm_hook]]
+name = "GTA4_SkipRemovedEntity"
+address = 0x8222160C           # sub_82221530: lhz r11,46(r31) (model index)
+registers = ["r31"]
+jump_address_on_true = 0x82221A64
+
+# sub_828DC650 walks a u16 index chain and stops only at 0xFFFF. A slot whose next index is
+# itself (the hung scan: index 0 at 0xA4429A80, object 0xA4428250) never reaches that marker.
+[[midasm_hook]]
+name = "GTA4_ResetLinkScan"
+address = 0x828DC650           # sub_828DC650 entry
+
+[[midasm_hook]]
+name = "GTA4_StopLinkCycle"
+address = 0x828DC730           # loop top: lhz r28,0(r25)
+registers = ["r25", "r31"]
+jump_address_on_true = 0x828DC914
+
+# 1:1 camera look (issue #26, patches/gta4_camera_look.cpp): CCamFollowPed's heading (+776) and
+# pitch (+772) are final for the frame here; f19/f24 are its pitch limits, f31 the desired pitch.
+[[midasm_hook]]
+name = "GTA4_FollowPedLook"
+address = 0x824F8928           # sub_824F7F40: mr r3,r31 before bl 0x824F3658
+registers = ["r31", "f19", "f24", "f31"]
+
+[[midasm_hook]]
+name = "GTA4_AimWeaponLook"
+address = 0x82502158           # sub_82501D88 (CCamAimWeapon look): addi r3,r1,96 before the view direction
+registers = ["r31", "r28"]
+
+[[midasm_hook]]
+name = "GTA4_FpsWeaponLook"
+address = 0x824F92E8           # sub_824F8D60 (CCamFpsWeapon): lwz r11,56(r27) after pitch / heading
+registers = ["r31", "r26"]
+
+[[midasm_hook]]
+name = "GTA4_FollowPedHoldHeading"
+address = 0x824F857C           # sub_824F7F40: after fdivs f29 (heading rate towards the ped)
+registers = ["f29"]
+
+# Keyboard and mouse controls (issue #6, patches/gta4_controls.cpp): CControl::Update after its four
+# ioMapper updates, before it stamps the last input time.
+[[midasm_hook]]
+name = "GTA4_InjectControls"
+address = 0x821EEB20           # sub_821EEA40: li r29,0
+registers = ["r31"]
+

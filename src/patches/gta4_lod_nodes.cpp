@@ -11,10 +11,13 @@
 //
 // The release wrappers take the same lock, check the index against the free part of the stack and
 // drop a repeated release with its caller stack in the log (DRAWDIST_NO_NODE_GUARD: log only).
+// EFLC keeps the free indices in a ring instead of a stack (gta4_lod_pool.h).
+//
 // sub_828D9DF0 also gets the seen-index stop of the other walkers, and sub_828DC4F8 (unlink from
 // a slot's chain) skips a node it cannot find (both DRAWDIST_NO_CHAIN_GUARD).
 
 #include <stdafx.h>
+#include "gta4_lod_pool.h"
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
@@ -29,7 +32,7 @@ PPC_EXTERN_FUNC(sub_827F1478); // release: r3 = lock object
 
 namespace
 {
-    constexpr uint32_t kPoolLock = 0x8312F198;
+    constexpr uint32_t kPoolLock = GuestAddress(0x8312F198);
 
     uint16_t GuestU16(uint32_t address)
     {
@@ -93,16 +96,19 @@ namespace
 
         bool Load(uint32_t pool)
         {
-            if (!GuestReadable(pool, 120))
+            if (!GuestReadable(pool, LodPool::kSize))
                 return false;
-            capacity = GuestU16(pool + 38);
-            const uint32_t top = GuestU16(pool + 42);
-            const uint32_t stack = GuestU32(pool + 116);
-            if (capacity == 0 || top > capacity || !GuestReadable(stack, capacity * 2))
+            capacity = GuestU16(pool + LodPool::kCapacity);
+            const uint32_t used = GuestU16(pool + LodPool::kUsed);
+            const uint32_t free = GuestU32(pool + LodPool::kFree);
+            if (capacity == 0 || used > capacity || !GuestReadable(free, capacity * 2))
+                return false;
+            const uint32_t first = LodPool::kFreeRing ? GuestU32(pool + LodPool::kFreeHead) : used;
+            if (first > capacity)
                 return false;
             bits.fill(0);
-            for (uint32_t i = top; i < capacity; i++)
-                Set(GuestU16(stack + i * 2));
+            for (uint32_t i = 0; i < capacity - used; i++)
+                Set(GuestU16(free + (first + i) % capacity * 2));
             return true;
         }
 
@@ -162,7 +168,7 @@ PPC_FUNC(sub_828D99B8)
 }
 
 // r4 points at `count` (r5) u32 words whose low halves are node indices. The original calls
-// through manager +148 before it takes the lock, so the check runs under the lock and the
+// through manager +148 (EFLC: +156) before it takes the lock, so the check runs under the lock and the
 // original after it (a release on another thread in between is not caught).
 extern "C" PPC_FUNC(__imp__sub_828DC350);
 PPC_FUNC(sub_828DC350)
@@ -210,7 +216,7 @@ PPC_FUNC(sub_828D9DF0)
         const uint32_t entity = ctx.r4.u32;
         if (GuestReadable(manager, 116) && GuestReadable(entity, 104))
         {
-            const uint32_t array = GuestU32(manager + 112);
+            const uint32_t array = GuestU32(manager + LodPool::kNodes);
             const uint64_t first = uint64_t(array) + uint64_t(GuestU16(entity + 102)) * 8;
             if (first + 8 <= 0x100000000ull && GuestReadable(uint32_t(first), 8))
             {
@@ -252,7 +258,7 @@ PPC_FUNC(sub_828D9DF0)
 }
 
 // sub_828DC4F8 (r3 = manager, r4 = slot, r5 = node) unlinks a node from a slot's chain: the
-// slots are 64 bytes at manager +132 with the first index at +26 and a count byte at +25. It
+// slots are 64 bytes at manager +132 (EFLC: +140) with the first index at +26 and a count byte at +25. It
 // walks until the next index is r5 and checks neither 0xFFFF nor a repeat, so a node that is not
 // in the chain spins forever (the 2026-11-25 15:14 freeze). Under the pool lock, walk the chain
 // first; if r5 is not in it, skip the unlink and log it (DRAWDIST_NO_CHAIN_GUARD: off).
@@ -269,14 +275,14 @@ PPC_FUNC(sub_828DC4F8)
     const uint32_t target = ctx.r5.u32 & 0xFFFF;
     WithPoolLock(ctx, base, [&]
     {
-        if (!GuestReadable(manager, 136))
+        if (!GuestReadable(manager, LodPool::kSize))
         {
             __imp__sub_828DC4F8(ctx, base);
             return;
         }
-        const uint32_t array = GuestU32(manager + 112);
-        const uint32_t capacity = GuestU16(manager + 38);
-        const uint64_t slot = uint64_t(GuestU32(manager + 132)) + uint64_t(slotIndex & 0x3FFFFFF) * 64;
+        const uint32_t array = GuestU32(manager + LodPool::kNodes);
+        const uint32_t capacity = GuestU16(manager + LodPool::kCapacity);
+        const uint64_t slot = uint64_t(GuestU32(manager + LodPool::kSlots)) + uint64_t(slotIndex & 0x3FFFFFF) * 64;
         if (slot + 64 > 0x100000000ull || !GuestReadable(uint32_t(slot), 64) || capacity == 0 || !GuestReadable(array, capacity * 8))
         {
             __imp__sub_828DC4F8(ctx, base);

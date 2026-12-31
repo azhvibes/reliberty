@@ -8,6 +8,7 @@
 #include <ui/settings_menu.h>
 
 #include <app.h>
+#include <game_info.h>
 #include <cpu/guest_thread.h>
 #include <chrono>
 #include <condition_variable>
@@ -2609,7 +2610,7 @@ static uint32_t CreateDevice(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4,
     memset(device, 0, sizeof(*device));
 
     // Append render state functions to the end of guest function table.
-    uint32_t functionOffsetUnimplemented = PPC_CODE_BASE + PPC_CODE_SIZE;
+    uint32_t functionOffsetUnimplemented = g_game.codeBase + g_game.codeSize;
     g_memory.InsertFunction(functionOffsetUnimplemented, HostToGuestFunction<SetRenderStateUnimplemented>);
     
     uint32_t functionOffset = 0x82B79868;
@@ -9740,11 +9741,9 @@ GUEST_FUNCTION_HOOK(sub_829D6830, LockVertexBuffer);
 GUEST_FUNCTION_HOOK(sub_829D69D8, UnlockVertexBuffer);
 #endif
 
-// GTA IV's XDK D3DDevice_CreatePixelShader (sub_829D1758) and D3DDevice_CreateVertexShader
-// (sub_829D1868) both take the shader container in r3. Until the renderer hooks are mapped these
-// run unchanged; the wrappers only check that every shader the game creates is in the recompiled
-// shader cache (same XXH3 hash XenosRecomp uses).
-static void CheckGuestShaderInCache(uint8_t* base, uint32_t container, const char* kind)
+// Checks that a shader the game creates is in the recompiled shader cache (same XXH3 hash
+// XenosRecomp uses). Called from hooks/gpu_hooks.cpp.
+void Video::CheckGuestShader(uint8_t* base, uint32_t container, const char* kind)
 {
     static std::atomic<uint32_t> s_hits{ 0 };
     static std::atomic<uint32_t> s_misses{ 0 };
@@ -9766,7 +9765,7 @@ static void CheckGuestShaderInCache(uint8_t* base, uint32_t container, const cha
 // the shader object; the command stream loads it from there (IM_LOAD). Vertex shaders get their
 // vertex fetch instructions patched in place when bound, so the address, not the content, is what
 // identifies the shader later.
-static void RegisterGuestShaderMicrocode(uint8_t* base, uint32_t container, uint32_t object, uint32_t objectSize)
+void Video::RegisterGuestShader(uint8_t* base, uint32_t container, uint32_t object, uint32_t objectSize)
 {
     if (object == 0)
         return;
@@ -9790,24 +9789,6 @@ static void RegisterGuestShaderMicrocode(uint8_t* base, uint32_t container, uint
         }
     }
     LOGF_WARNING("[ShaderCache] microcode copy of container 0x{:08X} not found in shader object 0x{:08X}", container, object);
-}
-
-PPC_FUNC_IMPL(__imp__sub_829D1758);
-PPC_FUNC(sub_829D1758)
-{
-    const uint32_t container = ctx.r3.u32;
-    CheckGuestShaderInCache(base, container, "PS");
-    __imp__sub_829D1758(ctx, base);
-    RegisterGuestShaderMicrocode(base, container, ctx.r3.u32, 40);
-}
-
-PPC_FUNC_IMPL(__imp__sub_829D1868);
-PPC_FUNC(sub_829D1868)
-{
-    const uint32_t container = ctx.r3.u32;
-    CheckGuestShaderInCache(base, container, "VS");
-    __imp__sub_829D1868(ctx, base);
-    RegisterGuestShaderMicrocode(base, container, ctx.r3.u32, 872);
 }
 
 // NOTE(GTAIV): Do NOT hook the game's Present wrapper directly to Video::Present.

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <iterator>
+#include <game_info.h>
 #include <kernel/io/rpf_overlay.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
@@ -52,7 +53,7 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen, int32
     if (now - g_closedAtNs < kGraceNs)
         return;
     LOGN("PC settings: back to the Game screen");
-    *static_cast<uint32_t*>(g_memory.Translate(RpfOverlay::kCurrentMenuScreenAddress)) = ByteSwap(uint32_t(gameScreen));
+    *static_cast<uint32_t*>(g_memory.Translate(g_game.currentMenuScreen)) = ByteSwap(uint32_t(gameScreen));
     s_previousScreen = gameScreen;
     g_closedAtNs = -1;
 }

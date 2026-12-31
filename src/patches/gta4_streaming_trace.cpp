@@ -157,7 +157,7 @@ PPC_FUNC(sub_827DE1C0)
         if (TraceMode() == 2)
             LOGF_IMPL(Utility, "StreamTrace", "read t{} cb {:08X} arg {:08X} {} KB waited {:.1f} ms read {:.2f} ms", SDL_GetTicks(), callback, argument,
                 it->second.bytes >> 10, wait, read);
-        if (callback == 0x82642308)
+        if (callback == GuestAddress(0x82642308))
         {
             it->second.read = true;
             it->second.done = done;
@@ -182,7 +182,7 @@ PPC_FUNC(sub_82642F28)
     std::lock_guard lock(g_lock);
     Flush(SDL_GetTicks() / 1000);
     ++g_second.processed;
-    if (auto it = g_pending.find((uint64_t(0x82642308) << 32) | entry); it != g_pending.end())
+    if (auto it = g_pending.find((uint64_t(GuestAddress(0x82642308)) << 32) | entry); it != g_pending.end())
     {
         const double toProcess = it->second.read ? Ms(now - it->second.done) : -1.0;
         const double total = Ms(now - it->second.queued);
@@ -240,7 +240,7 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
         const int16_t model = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + entity + 46)));
         if (model < 0)
             continue;
-        const uint32_t info = GuestU32(0x82AAD8D0 + uint32_t(model) * 4);
+        const uint32_t info = GuestU32(GuestAddress(0x82AAD8D0) + uint32_t(model) * 4);
         if (info < 0x10000)
             continue;
         const float radius = f32(entity + 80), modelDistance = f32(info + 44);
@@ -281,7 +281,7 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
                     parentModel = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + parent + 46)));
                     parentRadius = f32(parent + 80);
                     if (parentModel >= 0)
-                        parentSource = DrawDistance::ModelSource(GuestU32(0x82AAD8D0 + uint32_t(parentModel) * 4));
+                        parentSource = DrawDistance::ModelSource(GuestU32(GuestAddress(0x82AAD8D0) + uint32_t(parentModel) * 4));
                 }
                 s_watched[entity] = fmt::format("e 0x{:08X} {} r80 {:g} at {:.1f} {:.1f} {:.1f} focus {:.0f} m | parent 0x{:08X} {} r80 {:g}",
                     entity, DrawDistance::ModelSource(info), radius, f32(position), f32(position + 4), f32(position + 8),
@@ -362,11 +362,11 @@ PPC_FUNC(sub_8222AF80)
     if (second == s_second)
         return;
     s_second = second;
-    const uint32_t scene = GuestU32(0x82F1CE28);
+    const uint32_t scene = GuestU32(GuestAddress(0x82F1CE28));
     if (scene < 0x10000)
         return;
     LOGF_IMPL(Utility, "StreamTrace", "lod t{} scene 0x{:08X}: +2276 {:.4f} x global 0x82A2BDA4 {:.4f} = +2340 {:.4f}, +2336 {:.4f}",
-        second * 1000, scene, GuestF32(scene + 2276), GuestF32(0x82A2BDA4), GuestF32(scene + 2340), GuestF32(scene + 2336));
+        second * 1000, scene, GuestF32(scene + 2276), GuestF32(GuestAddress(0x82A2BDA4)), GuestF32(scene + 2340), GuestF32(scene + 2336));
 }
 
 extern "C" PPC_FUNC(__imp__sub_82221530);

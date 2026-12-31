@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: test/device/run.sh <seconds> [ENV=VALUE ...]
-# Starts the deployed game on the device (log: <device dir>/logs/test.log; the player's own log
+# Starts the deployed game (GAME=<id>, default gta4-us) on the device (log: <device dir>/logs/test.log; the player's own log
 # is never touched), waits <seconds>, runs $PRESHOT on the device, takes a screenshot to
 # build/device-shot.ppm and stops the game.
 #   REPLAY=<name>   input recording from test/replays
@@ -21,9 +21,9 @@ if [ -n "${SETUP:-}" ]; then
 fi
 ENVSETUP="E=()"
 [ -n "${RELIBERTY_DEVICE_ENV:-}" ] && ENVSETUP="mapfile -d '' E < '$RELIBERTY_DEVICE_ENV'"
-dev "pkill -9 -x reliberty; cd '$DIR' && $ENVSETUP; \
-    setsid -f env -i \"\${E[@]}\" $EXTRA $* setarch -R ./reliberty > logs/test.log 2>&1; \
-    sleep $SECS; ${PRESHOT:-true}; bin/reliberty-shot.sh '$LIVE' '$DIR/logs/shot.ppm'; pkill -9 -x reliberty; true"
+dev "pkill -9 -x '$GAMES'; cd '$DIR' && $ENVSETUP; \
+    setsid -f env -i \"\${E[@]}\" $EXTRA $* setarch -R ./$EXE > logs/test.log 2>&1; \
+    sleep $SECS; ${PRESHOT:-true}; bin/reliberty-shot.sh '$LIVE' '$DIR/logs/shot.ppm'; pkill -9 -x '$GAMES'; true"
 mkdir -p "$ROOT/build"
 scp -q "$DEV:$DIR/logs/shot.ppm" "$ROOT/build/device-shot.ppm" 2>/dev/null && echo "screenshot: build/device-shot.ppm"
 dev "grep 'swap #\|\[Crash\] signal\|Game files' '$DIR/logs/test.log' | tail -3 | cut -c1-300"

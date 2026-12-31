@@ -4130,9 +4130,9 @@ uint32_t KeWaitForSingleObject(XDISPATCHER_HEADER* Object, uint32_t WaitReason, 
     const uint32_t caller = g_ppcContext ? static_cast<uint32_t>(g_ppcContext->lr) : 0;
     const uint32_t objAddr = Object ? static_cast<uint32_t>(reinterpret_cast<uintptr_t>(Object) & 0xFFFFFFFF) : 0;
     
-    // Log ALL waits for async IO debugging - exclude GPU poll thread (0x829DDD48)
+    // Log ALL waits for async IO debugging - exclude the GPU poll thread
     static int s_asyncWaitLogCount = 0;
-    if (g_asyncReadCount > 0 && caller != 0x829DDD48 && s_asyncWaitLogCount < 200)
+    if (g_asyncReadCount > 0 && caller != g_game.gpuPollWaitReturn && s_asyncWaitLogCount < 200)
     {
         ++s_asyncWaitLogCount;
         LOGF_IMPL(Utility, "KeWaitForSingleObject", 
@@ -4178,7 +4178,7 @@ uint32_t KeWaitForSingleObject(XDISPATCHER_HEADER* Object, uint32_t WaitReason, 
     {
         static const bool s_timeoutSuccess = Debug::Get("KEWAIT_TIMEOUT_SUCCESS") != nullptr;
         static std::atomic<int> s_logged{ 0 };
-        if (caller != 0x829DDD48 && s_logged.fetch_add(1, std::memory_order_relaxed) < 20) // not the GPU poll thread's 30 ms waits
+        if (caller != g_game.gpuPollWaitReturn && s_logged.fetch_add(1, std::memory_order_relaxed) < 20) // not the GPU poll thread's 30 ms waits
             LOGF_IMPL(Utility, "KeWaitForSingleObject", "timeout type={} obj=0x{:08X} caller=0x{:08X} timeout={}{}",
                 Object->Type, objAddr, caller, timeout, s_timeoutSuccess ? " (reported as success)" : "");
         if (s_timeoutSuccess)
@@ -4250,7 +4250,7 @@ uint32_t XMsgInProcessCall(uint32_t app, uint32_t message, be<uint32_t>* param1,
 
 // Profile settings (XUSER_PROFILE_SETTING, layout as in Xenia): the title stores its own data in
 // the title-specific binary settings (XPROFILE_TITLE_SPECIFIC1-3, 1000 bytes each). They are kept
-// in <save path>/../profile_settings.bin so options and save bookkeeping survive restarts.
+// in <save path>/../profile_settings.bin (EFLC: profile_settings-eflc.bin) so options and save bookkeeping survive restarts.
 #ifndef ERROR_INSUFFICIENT_BUFFER
 #define ERROR_INSUFFICIENT_BUFFER 0x7A
 #endif
@@ -4288,7 +4288,7 @@ namespace ProfileSettings
     static std::map<uint32_t, Value> g_values;
     static bool g_loaded = false;
 
-    static std::filesystem::path FilePath() { return GetSavePath(true).parent_path() / "profile_settings.bin"; }
+    static std::filesystem::path FilePath() { return GetSavePath(true).parent_path() / g_game.profileSettings; }
 
     static void Load()
     {
@@ -5105,15 +5105,6 @@ uint32_t XMACreateContext(be<uint32_t>* contextOut)
 //     return 0;
 // }
 
-void XapiInitProcess()
-{
-    printf("XapiInitProcess Invoked\n");
-
-    int *XapiProcessHeap = (int *)g_memory.Translate(0x82D57540);
-
-    *XapiProcessHeap = 1;
-}
-
 // GTA IV specific stubs
 void XamTaskSchedule()
 {
@@ -5262,6 +5253,44 @@ uint32_t KeTryToAcquireSpinLockAtRaisedIrql(void* spinlock)
 {
     // Try to acquire, always succeed for now
     return 1;
+}
+
+extern uint32_t g_titleId; // main.cpp
+
+// Imported by Episodes from Liberty City only: the marketplace and Xbox Live account queries.
+// There is no marketplace and nobody is signed in to Live.
+uint32_t XamShowMarketplaceUI()
+{
+    LOG_UTILITY("no marketplace");
+    return ERROR_SUCCESS;
+}
+
+uint32_t XamShowMarketplaceDownloadItemsUI()
+{
+    LOG_UTILITY("no marketplace");
+    return 1223; // ERROR_CANCELLED
+}
+
+uint32_t XamUserGetOnlineCountryFromXUID(uint64_t xuid)
+{
+    return 0;
+}
+
+uint32_t XamUserGetMembershipTierFromXUID(uint64_t xuid)
+{
+    return 0;
+}
+
+uint32_t XNetLogonGetTitleID()
+{
+    return g_titleId;
+}
+
+uint32_t XNetLogonGetMachineID(be<uint64_t>* machineId)
+{
+    if (machineId != nullptr)
+        *machineId = 0;
+    return 0x80151802; // XONLINE_E_LOGON_NOT_LOGGED_ON
 }
 
 uint32_t XamShowGamerCardUIForXUID(uint32_t userIndex, uint64_t xuid, void* overlapped)
@@ -5554,210 +5583,6 @@ void NetDll_XNetUnregisterInAddr()
     LOG_UTILITY("!!! STUB !!!");
 }
 
-// =============================================================================
-// GTA IV: Bypass dirty disc error display only
-// sub_82192100 - dirty disc error display UI - HOOK to skip UI
-// sub_829A1290 - another dirty disc caller
-// sub_827F0B20 - retry loop - let it run but limit retries
-// sub_829A1F00 - the actual file loading function
-// =============================================================================
-
-// Hook sub_82192100 - skip dirty disc error UI and limit retries
-PPC_FUNC(sub_82192100)
-{
-    static int count = 0;
-    count++;
-    
-    if (count <= 5)
-    {
-        LOGF_IMPL(Utility, "GTA4_DirtyDisc", "sub_82192100 (dirty disc UI) called #{} - skipping", count);
-    }
-    
-    // After too many calls, log and let game continue without crashing
-    if (count >= 50)
-    {
-        LOG_UTILITY("[GTA4_DirtyDisc] Too many dirty disc errors - game may have issues loading files");
-    }
-    
-    // Return without showing UI - just skip
-}
-
-// Hook sub_829A1290 - skip dirty disc caller
-PPC_FUNC(sub_829A1290)
-{
-    static int count = 0;
-    if (++count <= 3)
-    {
-        LOG_UTILITY("[GTA4] sub_829A1290 (dirty disc caller) - skipping");
-    }
-}
-
-// Forward declare the original implementation from recompiled code
-extern "C" void __imp__sub_829A1F00(PPCContext& ctx, uint8_t* base);
-
-// Track completed async operations to avoid re-serving data
-// Key: async pointer, Value: pair<handle, offset> of completed operation
-static std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> g_completedAsyncOps;
-
-// Hook sub_829A1F00 - the actual file loading function
-// SIMPLIFIED APPROACH: Call original recompiled function, then ensure async completion
-// Parameters: r3=handle, r4=buffer(guest), r5=size, r6=offset, r7=asyncInfo
-PPC_FUNC(sub_829A1F00)
-{
-    // sub_829A1F00 is ReadFile(hFile, lpBuffer, nBytes, lpNumberOfBytesRead, lpOverlapped): r6 is
-    // not a file offset (the offset is in the OVERLAPPED at r7+8), and the TOC must not be
-    // decrypted here. The original code calls NtReadFile with the right arguments, so use it.
-    constexpr bool kUseLegacyRpfReadHook = false;
-    if (!kUseLegacyRpfReadHook)
-    {
-        __imp__sub_829A1F00(ctx, base);
-        return;
-    }
-
-    static int count = 0;
-    count++;
-    
-    const uint32_t handle = ctx.r3.u32;
-    const uint32_t guestBuffer = ctx.r4.u32;
-    const uint32_t size = ctx.r5.u32;
-    const uint32_t offset = ctx.r6.u32;
-    const uint32_t asyncInfo = ctx.r7.u32;
-    
-    uint8_t* hostBuffer = reinterpret_cast<uint8_t*>(base + guestBuffer);
-    
-    // Log first 50 calls and then every 100th
-    if (count <= 50 || count % 100 == 0)
-    {
-        LOGF_IMPL(Utility, "GTA4_FileLoad", "sub_829A1F00 #{} handle=0x{:08X} size=0x{:X} offset=0x{:X} async=0x{:08X}",
-                  count, handle, size, offset, asyncInfo);
-    }
-    
-    // Try to serve from our RPF streams with decrypted TOC
-    std::string chosen;
-    const uint32_t bytesRead = ReadFromBestRpf(handle, hostBuffer, size, offset, count, chosen);
-    
-    if (bytesRead > 0)
-    {
-        g_handleToRpf[handle] = chosen;
-        if (count <= 50 || count % 100 == 0)
-        {
-            LOGF_IMPL(Utility, "GTA4_FileLoad", "sub_829A1F00 #{} read {} bytes from '{}' at offset 0x{:X}",
-                      count, bytesRead, chosen, offset);
-        }
-        
-        // For async reads, set completion flags BEFORE returning (static recomp playbook)
-        if (asyncInfo != 0 && asyncInfo < 0x20000000)
-        {
-            volatile uint32_t* asyncPtr = reinterpret_cast<volatile uint32_t*>(base + asyncInfo);
-            asyncPtr[0] = 0;                    // Error = 0 (ERROR_SUCCESS)
-            asyncPtr[1] = ByteSwap(bytesRead);  // Length = bytes transferred
-            asyncPtr[6] = 0;                    // dwExtendedError = 0
-            std::atomic_thread_fence(std::memory_order_seq_cst);
-            
-            if (count <= 20)
-            {
-                LOGF_IMPL(Utility, "GTA4_FileLoad", "ASYNC: Set completion: Error=0, Length={}", bytesRead);
-            }
-        }
-        
-        ctx.r3.u32 = 1;  // Return success
-        return;
-    }
-    
-    // Check if this is one of our file handles
-    auto it = g_ntFileHandles.find(handle);
-    if (it != g_ntFileHandles.end() && it->second && it->second->magic == kNtFileHandleMagic)
-    {
-        NtFileHandle* hFile = it->second;
-        
-        // Parse RPF header if not done yet
-        if (!hFile->rpfHeaderParsed)
-            ParseRpfHeader(hFile);
-        
-        // Seek to offset and read
-        hFile->stream.clear();
-        hFile->stream.seekg(offset, std::ios::beg);
-        
-        if (!hFile->stream.bad())
-        {
-            hFile->stream.read(reinterpret_cast<char*>(hostBuffer), size);
-            const uint32_t bytesRead = static_cast<uint32_t>(hFile->stream.gcount());
-            
-            // Decrypt TOC region if this is an encrypted RPF
-            if (hFile->isRpf && hFile->tocEncrypted && bytesRead > 0)
-            {
-                const uint64_t tocStart = hFile->tocOffset;
-                const uint64_t tocEnd = tocStart + hFile->tocSize;
-                const uint64_t readStart = offset;
-                const uint64_t readEnd = offset + bytesRead;
-                const uint64_t overlapStart = std::max(readStart, tocStart);
-                const uint64_t overlapEnd = std::min(readEnd, tocEnd);
-                
-                if (overlapEnd > overlapStart)
-                {
-                    const uint32_t startInBuf = static_cast<uint32_t>(overlapStart - readStart);
-                    const uint32_t len = static_cast<uint32_t>(overlapEnd - overlapStart);
-                    const uint64_t tocRelativeOffset = overlapStart - tocStart;
-                    
-                    if (count <= 20 || count % 100 == 0)
-                    {
-                        LOGF_IMPL(Utility, "GTA4_FileLoad", "Decrypting TOC region: bufOffset={} len={} tocRelOffset={}",
-                                  startInBuf, len, tocRelativeOffset);
-                    }
-                    
-                    DecryptRpfBufferInPlace(hostBuffer + startInBuf, len, tocRelativeOffset);
-                }
-            }
-            
-            if (count <= 20 || count % 100 == 0)
-            {
-                LOGF_IMPL(Utility, "GTA4_FileLoad", "sub_829A1F00 #{} read {} bytes from '{}' at offset 0x{:X}",
-                          count, bytesRead, hFile->path.filename().string(), offset);
-            }
-            
-            if (bytesRead > 0)
-            {
-                ctx.r3.u32 = 1;
-                return;
-            }
-        }
-    }
-
-    // Check if this is a virtual file handle
-    auto vit = g_ntVirtFileHandles.find(handle);
-    if (vit != g_ntVirtFileHandles.end() && vit->second && vit->second->magic == kNtVirtFileHandleMagic)
-    {
-        NtVirtFileHandle* hVirt = vit->second;
-        
-        // Fallback to virtual data if RPF read failed
-        if (offset < hVirt->data.size())
-        {
-            const uint32_t available = static_cast<uint32_t>(hVirt->data.size() - offset);
-            const uint32_t toCopy = std::min(size, available);
-            memcpy(hostBuffer, hVirt->data.data() + offset, toCopy);
-            
-            if (count <= 20 || count % 100 == 0)
-            {
-                LOGF_IMPL(Utility, "GTA4_FileLoad", "sub_829A1F00 #{} read {} bytes from virtual data at offset 0x{:X}",
-                          count, toCopy, offset);
-            }
-            
-            ctx.r3.u32 = 1;
-            return;
-        }
-    }
-
-    // All else failed
-    if (count <= 20 || count % 100 == 0)
-    {
-        LOGF_IMPL(Utility, "GTA4_FileLoad", "sub_829A1F00 #{} FAILED for handle 0x{:08X}", count, handle);
-    }
-    ctx.r3.u32 = 0;
-}
-
-// NOTE: sub_827F0B20 is the retry loop - we let it run but our file system should handle reads properly
-// The key is to ensure sub_829A1F00 returns correct data and completion flags
-GUEST_FUNCTION_HOOK(sub_825383D8, XapiInitProcess)
 GUEST_FUNCTION_HOOK(__imp__XGetVideoMode, VdQueryVideoMode); // XGetVideoMode
 GUEST_FUNCTION_HOOK(__imp__XNotifyGetNext, XNotifyGetNext);
 GUEST_FUNCTION_HOOK(__imp__XGetGameRegion, XGetGameRegion);
@@ -5798,6 +5623,12 @@ GUEST_FUNCTION_HOOK(__imp__IoDismountVolumeByFileHandle, IoDismountVolumeByFileH
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetGetEthernetLinkStatus, NetDll_XNetGetEthernetLinkStatus);
 GUEST_FUNCTION_HOOK(__imp__KeTryToAcquireSpinLockAtRaisedIrql, KeTryToAcquireSpinLockAtRaisedIrql);
 GUEST_FUNCTION_HOOK(__imp__XamShowGamerCardUIForXUID, XamShowGamerCardUIForXUID);
+GUEST_FUNCTION_HOOK(__imp__XamShowMarketplaceUI, XamShowMarketplaceUI);
+GUEST_FUNCTION_HOOK(__imp__XamShowMarketplaceDownloadItemsUI, XamShowMarketplaceDownloadItemsUI);
+GUEST_FUNCTION_HOOK(__imp__XamUserGetOnlineCountryFromXUID, XamUserGetOnlineCountryFromXUID);
+GUEST_FUNCTION_HOOK(__imp__XamUserGetMembershipTierFromXUID, XamUserGetMembershipTierFromXUID);
+GUEST_FUNCTION_HOOK(__imp__XNetLogonGetTitleID, XNetLogonGetTitleID);
+GUEST_FUNCTION_HOOK(__imp__XNetLogonGetMachineID, XNetLogonGetMachineID);
 GUEST_FUNCTION_HOOK(__imp__XamShowPlayerReviewUI, XamShowPlayerReviewUI);
 GUEST_FUNCTION_HOOK(__imp__XamShowDirtyDiscErrorUI, XamShowDirtyDiscErrorUI);
 GUEST_FUNCTION_HOOK(__imp__XamEnableInactivityProcessing, XamEnableInactivityProcessing);
@@ -6022,7 +5853,7 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     // A target outside the executable is not a missed function. It is a null object (the zero
     // page) or a first word that is not a vtable, as in sub_828E5A18 where *this was a pointer
     // to floats and slot +12 was 0xFFC00000. Remember each site and continue.
-    if (target < PPC_CODE_BASE || target >= PPC_CODE_BASE + PPC_CODE_SIZE)
+    if (target < g_game.codeBase || target >= g_game.codeBase + g_game.codeSize)
     {
         const uint32_t lr = uint32_t(ctx.lr);
         static std::mutex s_mu;
@@ -6066,7 +5897,7 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
         for (int i = 0; i < 6; i++)
         {
             const uint32_t fn = ByteSwap(*reinterpret_cast<uint32_t*>(base + vtable + i * 4));
-            const bool known = fn >= PPC_CODE_BASE && fn < PPC_CODE_BASE + PPC_CODE_SIZE && PPC_LOOKUP_FUNC(base, fn) != nullptr;
+            const bool known = fn >= g_game.codeBase && fn < g_game.codeBase + g_game.codeSize && PPC_LOOKUP_FUNC(base, fn) != nullptr;
             entries += fmt::format(" [{}]=0x{:08X}{}", i, fn, known ? "" : "(!)");
         }
     }
@@ -6089,126 +5920,4 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     }
     std::fflush(stdout);
     std::abort();
-}
-
-// Diagnostics: RAGE's per-thread allocator entry (operator new). TLS+1676 holds the current
-// sysMemAllocator; vtable slot 2 is Allocate(size, align). Log allocations that land outside
-// the guest heaps (which would mean a broken allocator object).
-PPC_FUNC_IMPL(__imp__sub_8218BE28);
-PPC_FUNC(sub_8218BE28)
-{
-    const uint32_t size = ctx.r3.u32;
-    const uint32_t tls = ByteSwap(*reinterpret_cast<uint32_t*>(base + ctx.r13.u32));
-    const uint32_t allocator = ByteSwap(*reinterpret_cast<uint32_t*>(base + tls + 1676));
-    const uint32_t callerLr = uint32_t(ctx.lr);
-    __imp__sub_8218BE28(ctx, base);
-    const uint32_t result = ctx.r3.u32;
-
-    const bool inHeap = (result >= 0x20000 && result < 0x7FC00000) || result >= 0xA0000000;
-    if (!inHeap && result != 0)
-    {
-        static std::atomic<int> s_logged{ 0 };
-        if (++s_logged <= 20)
-        {
-            const uint32_t vtable = allocator ? ByteSwap(*reinterpret_cast<uint32_t*>(base + allocator)) : 0;
-            const uint32_t method = vtable ? ByteSwap(*reinterpret_cast<uint32_t*>(base + vtable + 8)) : 0;
-            LOGF_IMPL(Utility, "GuestAlloc", "size=0x{:X} -> 0x{:08X} (outside heaps) allocator=0x{:08X} vtable=0x{:08X} Allocate=0x{:08X} tls=0x{:08X} lr=0x{:08X}",
-                size, result, allocator, vtable, method, tls, callerLr);
-        }
-    }
-}
-
-
-// The small-block free (sub_827DA068) fills the user area with 0xDD using the size stored in the
-// header at ptr-16. A header whose first word is not its own address is not a block from this
-// heap: the retail error report is an empty return, and the free then paints the garbage size
-// (the 0xCD uninitialized fill) across live objects. The other thread crashes in that paint.
-// The same check the free already makes, except it does not continue.
-PPC_FUNC_IMPL(__imp__sub_827DA068);
-PPC_FUNC(sub_827DA068)
-{
-    const uint32_t ptr = ctx.r4.u32;
-    if (ptr >= 0x10010 && ptr < 0xE0000000u)
-    {
-        const uint32_t header = ptr - 16;
-        const uint32_t self = ByteSwap(*reinterpret_cast<uint32_t*>(base + header));
-        if (self != header)
-        {
-            static std::atomic<int> s_logs{ 0 };
-            if (s_logs.fetch_add(1) < 20)
-            {
-                const uint32_t size = ByteSwap(*reinterpret_cast<uint32_t*>(base + header + 4));
-                std::string stack;
-                uint32_t sp = ctx.r1.u32;
-                for (int i = 0; i < 4; i++)
-                {
-                    if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
-                    const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
-                    if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
-                    stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
-                    sp = next;
-                }
-                LOGF_IMPL(Utility, "GuestFree", "skip bad header ptr=0x{:08X} self=0x{:08X} size=0x{:08X} lr=0x{:08X} stack{}",
-                    ptr, self, size, uint32_t(ctx.lr), stack);
-            }
-            return;
-        }
-    }
-    __imp__sub_827DA068(ctx, base);
-}
-
-// sub_828E29E8 scans two lists with an index it masks to 16 bits, then loops while the index is
-// below the count. A count above 65535 can never be reached, so the scan never returns. The hung
-// thread was in that loop: object 0xA44BB420, count at +64 was 0x828E0A58, index stuck at 0xA4DA.
-// A count that does not fit the index is not a list this scan can walk. Treat it as empty.
-PPC_FUNC_IMPL(__imp__sub_828E29E8);
-PPC_FUNC(sub_828E29E8)
-{
-    const uint32_t obj = ctx.r3.u32;
-    if (obj >= 0x10000 && obj < 0xE0000000u - 68)
-    {
-        uint32_t* const at56 = reinterpret_cast<uint32_t*>(base + obj + 56);
-        uint32_t* const at64 = reinterpret_cast<uint32_t*>(base + obj + 64);
-        const uint32_t count56 = ByteSwap(*at56);
-        const uint32_t count64 = ByteSwap(*at64);
-        if (count56 > 0xFFFF || count64 > 0xFFFF)
-        {
-            if (count56 > 0xFFFF) *at56 = 0;
-            if (count64 > 0xFFFF) *at64 = 0;
-            static std::atomic<int> s_logs{ 0 };
-            if (s_logs.fetch_add(1) < 20)
-            {
-                LOGF_IMPL(Utility, "GuestList", "clamp runaway count obj=0x{:08X} at56=0x{:08X} at64=0x{:08X} lr=0x{:08X}",
-                    obj, count56, count64, uint32_t(ctx.lr));
-            }
-        }
-    }
-    __imp__sub_828E29E8(ctx, base);
-}
-
-// D3D's GPU wait loops (fence, ring space, frames in flight) call sub_829CFED0 once per check and
-// otherwise spin. On the Xbox that is cheap; here it burns a whole core and starves the audio
-// mixer, so give the CPU away briefly on every check.
-PPC_FUNC_IMPL(__imp__sub_829CFED0);
-PPC_FUNC(sub_829CFED0)
-{
-    if (DisplaySync::TimelineEnabled())
-    {
-        // Runs of checks from one wait loop (by return address): logged when the next run starts.
-        thread_local auto t_start = std::chrono::steady_clock::time_point{}, t_last = t_start;
-        thread_local uint32_t t_lr = 0;
-        const auto now = std::chrono::steady_clock::now();
-        if (uint32_t(ctx.lr) != t_lr || now - t_last > std::chrono::milliseconds(1))
-        {
-            if (t_lr != 0 && t_last - t_start > std::chrono::microseconds(300))
-                LOGF_IMPL(Utility, "Timeline", "{:.3f} gpuwait {:08X} {:.2f} ms",
-                    std::chrono::duration<double, std::milli>(t_start.time_since_epoch()).count(), t_lr,
-                    std::chrono::duration<double, std::milli>(t_last - t_start).count());
-            t_start = now;
-            t_lr = uint32_t(ctx.lr);
-        }
-        t_last = now;
-    }
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
-    __imp__sub_829CFED0(ctx, base);
 }

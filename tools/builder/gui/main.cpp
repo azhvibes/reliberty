@@ -1,12 +1,13 @@
-// reliberty-builder: the window that builds the game from the player's game files (issue #92).
+// reliberty-builder: the window that builds the games from the player's game files (issue #92).
 // The engine bundle is the folder this executable is in; reliberty-builder-cli is the same
 // builder on the command line.
 //
-//   reliberty-builder [--game-files <folder>] [--output <folder>] [--copy-game-files] [--bundle <folder>]
+//   reliberty-builder [--game-files <folder>]... [--output <folder>] [--copy-game-files] [--bundle <folder>]
 //
-// The options fill in the form. For tests: --start builds at once, and --screenshots <folder>
+// The options fill in the form (--game-files once per game). For tests: --start builds at once, and --screenshots <folder>
 // draws offscreen (no window is shown) and saves a PNG whenever the screen changes and every few
-// seconds while building, then quits when the build ends.
+// seconds while building, then quits when the build ends; the player's saved form is not used then,
+// --settings <file> names another one.
 //
 // The release's single reliberty-builder.exe (RELIBERTY_BUILDER_PACKED) carries its bundle and
 // unpacks it on the first start (payload.cpp); --bundle still points it at another one.
@@ -28,6 +29,7 @@
 #include "svg.h"
 #include "vulkan_check.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <atomic>
@@ -43,7 +45,9 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <set>
 #include <thread>
+#include <vector>
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
@@ -86,10 +90,11 @@ namespace
 
     constexpr float kBaseFont = 17.0f;
 
+    // The game before there were several (GTA IV); an upgrade leaves it alone.
 #ifdef _WIN32
-    constexpr const char* kGameExe = "reliberty.exe";
+    constexpr const char* kOldGameExe = "reliberty.exe";
 #else
-    constexpr const char* kGameExe = "reliberty";
+    constexpr const char* kOldGameExe = "reliberty";
 #endif
 
     std::string PathString(const fs::path& path)
@@ -167,6 +172,14 @@ namespace
             return m_value;
         }
 
+        // Forgets the value: the next request computes it even for the same input.
+        void Forget()
+        {
+            m_requested.reset();
+            m_value.reset();
+            m_pending = false;
+        }
+
         bool Busy() const { return m_future.valid() || m_pending; }
 
     private:
@@ -200,17 +213,34 @@ namespace
 
     struct GameCheck
     {
-        bool ok = false;
-        std::string message;
+        Builder::Identified identified;
         uint64_t size = 0; // all files, for copying
     };
+
+    // A game in the list: its files were checked when it was added.
+    struct GameEntry
+    {
+        std::string folder;
+        Builder::Game game;
+        uint64_t size = 0;
+    };
+
+    // "Grand Theft Auto IV (US)"
+    std::string GameName(const Builder::Game& game)
+    {
+        std::string region = game.region;
+        for (char& c : region)
+            c = char(std::toupper(static_cast<unsigned char>(c)));
+        return game.title + " (" + region + ")";
+    }
 
     struct SpaceCheck
     {
         bool known = false;
         uint64_t available = 0;
-        bool existingBuild = false; // a reliberty build is already there (it is updated)
-        bool otherFiles = false;    // the folder has other files in it
+        std::set<std::string> builds;          // reliberty executables already there
+        std::vector<std::string> gameFiles;    // games whose files are there already (Builder::InstalledGameFiles)
+        bool otherFiles = false;               // the folder has other files in it
     };
 
     // The nearest folder of `path` that exists (the output folder is created by the build).
@@ -310,7 +340,7 @@ namespace
 
     private:
         void ParseArguments(int argc, char** argv);
-        void LoadSettings(bool saved);
+        void LoadSettings();
         void SaveSettings() const;
         void ApplyScale();
         void Frame();
@@ -322,7 +352,13 @@ namespace
         void FailedScreen();
         void StartBuild();
         void FinishBuild();
-        void PickFolder(std::string* target, const std::string& current);
+        // For the install folder, or (games) for folders to add to the list.
+        void PickFolder(bool games, const std::string& current);
+        void AddGame(const std::string& folder);
+        void CheckAddedGames();
+        void GameList();
+        void DropArea();
+        void DropEvent(const SDL_Event& event);
         void OpenFolder(const fs::path& path);
         void Screenshot();
         void FitWindow();
@@ -339,6 +375,7 @@ namespace
         ImFont* m_titleFont = nullptr;
         float m_scale = 0; // display scale the fonts and textures were made for
         float m_setupHeight = 0; // window height the setup screen needs (window coordinates)
+        float m_lastSetupHeight = 0; // the same, a frame earlier
         float m_checksHeight = 0; // the setup screen's box of checks, as last drawn
         bool m_quit = false;
 
@@ -346,7 +383,12 @@ namespace
         bool m_bundleGiven = false; // --bundle
         std::future<fs::path> m_unpack;
         std::string m_unpackError;
-        std::string m_gameFiles, m_output;
+        std::vector<GameEntry> m_games;
+        std::deque<std::string> m_addedFolders; // to be checked, then in m_games or m_rejected
+        std::vector<std::string> m_rejected;    // why a folder was not added
+        bool m_dragging = false;                // something is dragged over the window
+        std::vector<std::string> m_dropped;     // until the drop is complete
+        std::string m_output;
         Builder::GameFilesMode m_mode = Builder::GameFilesMode::Link;
         int m_jobs = 0;
 
@@ -358,8 +400,9 @@ namespace
 
         // Folder dialogs answer on another thread.
         std::mutex m_dialogMutex;
-        std::string* m_dialogTarget = nullptr;
-        std::optional<std::string> m_dialogResult;
+        bool m_dialogGames = false;
+        std::vector<std::string> m_dialogResult;
+        std::string m_dialogError;
 
         Screen m_screen = Screen::Setup;
         std::thread m_worker;
@@ -369,6 +412,7 @@ namespace
         Builder::Progress m_progress;
         std::deque<std::string> m_log;
         std::string m_error;
+        Builder::Result m_result;
         std::string m_notice; // shown on the setup screen (a cancelled build)
         std::chrono::steady_clock::time_point m_buildStart;
         double m_buildSeconds = 0;
@@ -376,6 +420,7 @@ namespace
 
         bool m_startNow = false;
         fs::path m_screenshots;
+        fs::path m_settings; // where the form is kept; empty: nowhere
         int m_screenshotIndex = 0;
         Screen m_drawnScreen = Screen::Setup; // the screen this frame shows
         Screen m_screenshotScreen = Screen::Setup;
@@ -393,9 +438,8 @@ namespace
                   if (folder.empty())
                       return check;
                   const fs::path path = StringPath(folder);
-                  check.message = Builder::CheckGameFiles(m_bundle, path);
-                  check.ok = check.message.empty();
-                  if (check.ok)
+                  check.identified = Builder::IdentifyGame(m_bundle, path);
+                  if (check.identified.error.empty())
                   {
                       std::error_code ec;
                       for (auto it = fs::recursive_directory_iterator(path, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
@@ -403,11 +447,10 @@ namespace
                           if (it->is_regular_file(ec))
                               check.size += it->file_size(ec);
                       }
-                      check.message = "Grand Theft Auto IV for Xbox 360, a supported version (" + FormatSize(check.size) + ")";
                   }
                   return check;
               }),
-              m_spaceCheck([](const std::string& folder) -> SpaceCheck
+              m_spaceCheck([this](const std::string& folder) -> SpaceCheck
               {
                   SpaceCheck check;
                   if (folder.empty())
@@ -422,13 +465,15 @@ namespace
                   const fs::space_info space = fs::space(existing, ec);
                   check.known = !ec;
                   check.available = space.available;
-                  check.existingBuild = fs::exists(path / kGameExe, ec) || fs::exists(path / ".reliberty-build", ec);
+                  check.gameFiles = Builder::InstalledGameFiles(m_bundle, path);
                   if (fs::is_directory(path, ec))
                   {
                       for (const auto& entry : fs::directory_iterator(path, ec))
                       {
-                          const fs::path name = entry.path().filename();
-                          if (name != kGameExe && name != ".reliberty-build" && name != "gamefiles" && name != "gamefiles.partial")
+                          const std::string name = PathString(entry.path().filename());
+                          if (name == kOldGameExe || name.rfind("reliberty-", 0) == 0)
+                              check.builds.insert(name);
+                          else if (name != ".reliberty-build" && name != "gamefiles" && name != "gamefiles.partial" && name.rfind("gamefiles-", 0) != 0)
                               check.otherFiles = true;
                       }
                   }
@@ -438,14 +483,31 @@ namespace
         }
     };
 
+    // The form's last values, in the user's settings folder (SDL_GetPrefPath).
+    fs::path SettingsFile()
+    {
+        char* folder = SDL_GetPrefPath("reliberty", "builder");
+        if (folder == nullptr)
+            return {};
+        fs::path path = StringPath(folder) / "settings.ini";
+        SDL_free(folder);
+        return path;
+    }
+
     bool App::Init(int argc, char** argv)
     {
         m_bundle = Builder::ExecutableDirectory();
         // Test runs (--screenshots) neither read nor change the player's saved form.
         bool test = false;
         for (int i = 1; i < argc; i++)
+        {
             test |= std::string_view(argv[i]) == "--screenshots";
-        LoadSettings(!test);
+            if (std::string_view(argv[i]) == "--settings" && i + 1 < argc)
+                m_settings = StringPath(argv[i + 1]);
+        }
+        if (m_settings.empty() && !test)
+            m_settings = SettingsFile();
+        LoadSettings();
         ParseArguments(argc, argv);
 #ifdef RELIBERTY_BUILDER_PACKED
         if (!m_bundleGiven)
@@ -511,12 +573,19 @@ namespace
 
     void App::ParseArguments(int argc, char** argv)
     {
+        bool gamesGiven = false;
         for (int i = 1; i < argc; i++)
         {
             const std::string arg = argv[i];
             const bool hasValue = i + 1 < argc;
             if (arg == "--game-files" && hasValue)
-                m_gameFiles = argv[++i];
+            {
+                // Instead of the saved list.
+                if (!gamesGiven)
+                    m_addedFolders.clear();
+                gamesGiven = true;
+                m_addedFolders.emplace_back(argv[++i]);
+            }
             else if (arg == "--output" && hasValue)
                 m_output = argv[++i];
             else if (arg == "--bundle" && hasValue)
@@ -528,6 +597,8 @@ namespace
                 m_mode = Builder::GameFilesMode::Copy;
             else if (arg == "--start")
                 m_startNow = true;
+            else if (arg == "--settings" && hasValue)
+                i++; // Init()
             else if (arg == "--screenshots" && hasValue)
                 m_screenshots = StringPath(argv[++i]);
             else
@@ -535,34 +606,22 @@ namespace
         }
     }
 
-    // The form's last values, in the user's settings folder (SDL_GetPrefPath).
-    fs::path SettingsFile()
-    {
-        char* folder = SDL_GetPrefPath("reliberty", "builder");
-        if (folder == nullptr)
-            return {};
-        fs::path path = StringPath(folder) / "settings.ini";
-        SDL_free(folder);
-        return path;
-    }
-
-    void App::LoadSettings(bool saved)
+    void App::LoadSettings()
     {
         // Until the player picks one: Games/reliberty in their home folder.
         if (const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME))
             m_output = PathString(StringPath(home) / "Games" / "reliberty");
-        const fs::path file = saved ? SettingsFile() : fs::path();
-        if (file.empty())
+        if (m_settings.empty())
             return;
-        std::ifstream in(file);
+        std::ifstream in(m_settings);
         for (std::string line; std::getline(in, line);)
         {
             const size_t equals = line.find('=');
             if (equals == std::string::npos)
                 continue;
             const std::string key = line.substr(0, equals), value = line.substr(equals + 1);
-            if (key == "game_files")
-                m_gameFiles = value;
+            if (key == "game_files" && !value.empty()) // one line per game
+                m_addedFolders.push_back(value);
             else if (key == "output" && !value.empty())
                 m_output = value;
             else if (key == "copy_game_files")
@@ -572,12 +631,12 @@ namespace
 
     void App::SaveSettings() const
     {
-        const fs::path file = m_screenshots.empty() ? SettingsFile() : fs::path();
-        if (file.empty())
+        if (m_settings.empty())
             return;
-        std::ofstream out(file, std::ios::trunc);
-        out << "game_files=" << m_gameFiles << "\n"
-            << "output=" << m_output << "\n"
+        std::ofstream out(m_settings, std::ios::trunc);
+        for (const auto& entry : m_games)
+            out << "game_files=" << entry.folder << "\n";
+        out << "output=" << m_output << "\n"
             << "copy_game_files=" << (m_mode == Builder::GameFilesMode::Copy ? 1 : 0) << "\n";
     }
 
@@ -675,12 +734,15 @@ namespace
             SDL_Event event;
             // Idle on the setup screen until something happens; redraw continuously while
             // building (progress) or while a check is running (its spinner).
-            const bool animate = m_screen == Screen::Building || m_screen == Screen::Unpacking || m_gameCheck.Busy() || !m_vulkan || !m_screenshots.empty();
-            if (!animate && SDL_WaitEventTimeout(&event, 500))
-                SDL_PushEvent(&event);
-            while (SDL_PollEvent(&event))
+            const bool animate = m_screen == Screen::Building || m_screen == Screen::Unpacking || m_gameCheck.Busy() || !m_addedFolders.empty() || !m_vulkan || !m_screenshots.empty();
+            // The event that ends the wait is handled first: put back into the queue it would come
+            // after the others (the end of a drag before its beginning).
+            bool waited = !animate && SDL_WaitEventTimeout(&event, 500);
+            while (waited || SDL_PollEvent(&event))
             {
+                waited = false;
                 ImGui_ImplSDL3_ProcessEvent(&event);
+                DropEvent(event);
                 if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                     m_quit = true;
                 if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
@@ -728,9 +790,25 @@ namespace
             m_vulkan = m_vulkanFuture.get();
         {
             std::lock_guard lock(m_dialogMutex);
-            if (m_dialogResult && m_dialogTarget != nullptr)
-                *m_dialogTarget = *m_dialogResult;
-            m_dialogResult.reset();
+            if (!m_dialogResult.empty())
+            {
+                if (!m_dialogGames)
+                    m_output = m_dialogResult.front();
+                else
+                {
+                    m_rejected.clear();
+                    for (const auto& folder : m_dialogResult)
+                        AddGame(folder);
+                }
+            }
+            m_dialogResult.clear();
+            if (!m_dialogError.empty())
+            {
+                SDL_Log("folder dialog: %s", m_dialogError.c_str());
+                m_rejected = { std::string("The folder dialog did not open. ") + (m_dialogGames
+                    ? "Drop the folder on the window, or start the builder with --game-files <folder>." : "Type the install folder's path instead.") };
+            }
+            m_dialogError.clear();
         }
         if (m_workerDone)
             FinishBuild();
@@ -783,7 +861,10 @@ namespace
     {
         if (m_setupHeight > 0)
         {
-            const int needed = int(std::ceil(m_setupHeight));
+            // What two frames in a row need: when a game joins the list, the first one still counts
+            // the box of checks as it was before (frame 1 has only itself, frame 0 had no box).
+            const int needed = int(std::ceil(m_frame == 1 ? m_setupHeight : std::min(m_setupHeight, m_lastSetupHeight)));
+            m_lastSetupHeight = m_setupHeight;
             int minWidth = 0, minHeight = 0, width = 0, height = 0;
             SDL_GetWindowMinimumSize(m_window, &minWidth, &minHeight);
             if (minHeight != needed)
@@ -875,28 +956,26 @@ namespace
         return pressed;
     }
 
-    void App::PickFolder(std::string* target, const std::string& current)
+    void App::PickFolder(bool games, const std::string& current)
     {
         {
             std::lock_guard lock(m_dialogMutex);
-            m_dialogTarget = target;
+            m_dialogGames = games;
         }
         const std::string location = current.empty() ? std::string() : PathString(ExistingAncestor(StringPath(current)));
         SDL_ShowOpenFolderDialog([](void* userdata, const char* const* files, int)
         {
             auto* app = static_cast<App*>(userdata);
+            std::lock_guard lock(app->m_dialogMutex);
             if (files == nullptr)
             {
-                // No dialog on this system (Linux: no portal and no zenity): the path is typed in.
-                SDL_Log("folder dialog: %s", SDL_GetError());
+                // No dialog on this system (Linux: no portal and no zenity).
+                app->m_dialogError = SDL_GetError();
                 return;
             }
-            if (files[0] != nullptr)
-            {
-                std::lock_guard lock(app->m_dialogMutex);
-                app->m_dialogResult = std::string(files[0]);
-            }
-        }, this, m_window, location.empty() ? nullptr : location.c_str(), false);
+            for (; *files != nullptr; files++)
+                app->m_dialogResult.emplace_back(*files);
+        }, this, m_window, location.empty() ? nullptr : location.c_str(), games);
     }
 
     void App::OpenFolder(const fs::path& path)
@@ -929,9 +1008,198 @@ namespace
         StatusLine(0, "Unpacking the builder (only on its first start)");
     }
 
+    void App::AddGame(const std::string& folder)
+    {
+        if (!folder.empty())
+            m_addedFolders.push_back(folder);
+    }
+
+    // Checks the added folders one after another: a supported game that is not in the list yet
+    // joins it, for the others a line says why not.
+    void App::CheckAddedGames()
+    {
+        if (m_addedFolders.empty())
+            return;
+        const std::string folder = m_addedFolders.front();
+        m_gameCheck.Request(folder);
+        const auto& check = m_gameCheck.Get();
+        if (!check)
+            return;
+        const auto& [game, error] = check->identified;
+        const bool listed = std::any_of(m_games.begin(), m_games.end(), [&](const GameEntry& entry) { return entry.game.id == game.id; });
+        if (!error.empty())
+            m_rejected.push_back("Not added: " + error);
+        else if (listed)
+            m_rejected.push_back("Not added: " + folder + " is " + GameName(game) + ", which is in the list already.");
+        else
+            m_games.push_back({ folder, game, check->size });
+        m_addedFolders.pop_front();
+        m_gameCheck.Forget();
+    }
+
+    // Folders dragged onto the window: anywhere on it, the area only shows where they go. A drag that
+    // leaves the window without a drop is completed too, with nothing dropped.
+    void App::DropEvent(const SDL_Event& event)
+    {
+        switch (event.type)
+        {
+        case SDL_EVENT_DROP_BEGIN:
+        case SDL_EVENT_DROP_POSITION:
+            m_dragging = true;
+            break;
+        case SDL_EVENT_DROP_FILE:
+            if (event.drop.data != nullptr)
+            {
+                // The game's executable stands for its folder.
+                const fs::path path = StringPath(event.drop.data);
+                m_dropped.push_back(path.filename() == "default.xex" ? PathString(path.parent_path()) : event.drop.data);
+            }
+            break;
+        case SDL_EVENT_DROP_COMPLETE:
+            m_dragging = false;
+            if (m_screen == Screen::Setup && !m_dropped.empty())
+            {
+                m_rejected.clear();
+                for (const auto& folder : m_dropped)
+                    AddGame(folder);
+            }
+            m_dropped.clear();
+            break;
+        }
+    }
+
+    // A dashed outline: the usual sign for a place to drop things.
+    void DashedRect(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float rounding, ImU32 color, float thickness, float dash)
+    {
+        draw->PathRect(ImVec2(min.x + 0.5f, min.y + 0.5f), ImVec2(max.x - 0.5f, max.y - 0.5f), rounding); // on pixel centers, as AddRect
+        const std::vector<ImVec2> outline(draw->_Path.begin(), draw->_Path.end());
+        draw->PathClear();
+        // Whole dashes around the outline, so its end meets its beginning.
+        auto length = [](const ImVec2& a, const ImVec2& b) { return std::hypot(b.x - a.x, b.y - a.y); };
+        float total = 0;
+        for (size_t i = 0; i < outline.size(); i++)
+            total += length(outline[i], outline[(i + 1) % outline.size()]);
+        dash = total / (2 * std::max(1.0f, std::round(total / (2 * dash))));
+        float left = dash;
+        bool on = true;
+        draw->PathLineTo(outline.front());
+        for (size_t i = 0; i < outline.size(); i++)
+        {
+            ImVec2 from = outline[i];
+            const ImVec2 to = outline[(i + 1) % outline.size()];
+            for (float rest = length(from, to); rest > 0;)
+            {
+                const float step = std::min(rest, left);
+                from = ImVec2(from.x + (to.x - from.x) * step / rest, from.y + (to.y - from.y) * step / rest);
+                rest -= step;
+                left -= step;
+                if (on)
+                    draw->PathLineTo(from);
+                if (left <= 0)
+                {
+                    if (on)
+                        draw->PathStroke(color, 0, thickness);
+                    on = !on;
+                    left = dash;
+                    if (on)
+                        draw->PathLineTo(from);
+                }
+            }
+        }
+        draw->PathStroke(color, 0, thickness);
+    }
+
+    // Where game folders are dropped, with the folder dialog's button in the middle.
+    void App::DropArea()
+    {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const float font = ImGui::GetFontSize();
+        const char* title = m_dragging ? "Drop the folder to add the game"
+            : m_games.empty() ? "Drop the folder with the game files here" : "Drop another game's folder here";
+        const char* button = "Choose folder…";
+        const char* hint = m_games.empty() ? "The contents of the disc: default.xex, common.rpf, …" : nullptr;
+
+        const float padding = font * 1.1f;
+        const float height = padding * 2 + font + style.ItemSpacing.y + ImGui::GetFrameHeight() + (hint != nullptr ? style.ItemSpacing.y + font : 0);
+        const ImVec2 start = ImGui::GetCursorPos();
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const ImVec2 max(min.x + width, min.y + height);
+        draw->AddRectFilled(min, max, ImGui::GetColorU32(m_dragging ? Rgb(0x2F7A6C, 0.45f) : Rgb(0x0B151C, 0.6f)), style.FrameRounding);
+        if (m_dragging)
+            draw->AddRect(min, max, ImGui::GetColorU32(kTealLight), style.FrameRounding, 0, font * 0.12f);
+        else
+            DashedRect(draw, min, max, style.FrameRounding, ImGui::GetColorU32(Rgb(0x5FB3A1, 0.8f)), std::max(1.0f, font * 0.08f), font * 0.4f);
+
+        // A folder before the title.
+        const float iconWidth = font * 1.15f, iconHeight = font * 0.85f, gap = style.ItemInnerSpacing.x;
+        const float titleWidth = iconWidth + gap + ImGui::CalcTextSize(title).x;
+        const ImVec2 icon(min.x + (width - titleWidth) * 0.5f, min.y + padding + (font - iconHeight) * 0.5f);
+        const ImU32 iconColor = ImGui::GetColorU32(m_dragging ? kTealLight : kTeal);
+        draw->AddRectFilled(icon, ImVec2(icon.x + iconWidth * 0.45f, icon.y + iconHeight * 0.5f), iconColor, font * 0.1f);
+        draw->AddRectFilled(ImVec2(icon.x, icon.y + iconHeight * 0.18f), ImVec2(icon.x + iconWidth, icon.y + iconHeight), iconColor, font * 0.1f);
+        ImGui::SetCursorPos(ImVec2(start.x + (width - titleWidth) * 0.5f + iconWidth + gap, start.y + padding));
+        ImGui::TextUnformatted(title);
+
+        const float buttonWidth = ImGui::CalcTextSize(button).x + style.FramePadding.x * 4;
+        ImGui::SetCursorPos(ImVec2(start.x + (width - buttonWidth) * 0.5f, start.y + padding + font + style.ItemSpacing.y));
+        if (ImGui::Button(button, ImVec2(buttonWidth, 0)))
+            PickFolder(true, m_games.empty() ? std::string() : PathString(StringPath(m_games.back().folder).parent_path()));
+
+        if (hint != nullptr)
+        {
+            ImGui::SetCursorPos(ImVec2(start.x + (width - ImGui::CalcTextSize(hint).x) * 0.5f, start.y + height - padding - font));
+            ImGui::TextDisabled("%s", hint);
+        }
+        ImGui::SetCursorPos(start);
+        ImGui::Dummy(ImVec2(width, height));
+    }
+
+    // The games to build, and the area to add one.
+    void App::GameList()
+    {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::BeginChild("games", ImVec2(-1, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        const float removeWidth = ImGui::CalcTextSize("Remove").x + style.FramePadding.x * 2;
+        size_t removed = m_games.size();
+        for (size_t i = 0; i < m_games.size(); i++)
+        {
+            const GameEntry& entry = m_games[i];
+            ImGui::PushID(int(i));
+            const float top = ImGui::GetCursorPosY();
+            StatusLine(1, GameName(entry.game) + ", " + FormatSize(entry.size));
+            ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0));
+            ImGui::SameLine();
+            // One line: a long path is cut at the button, and whole in the tooltip.
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float cut = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - removeWidth - style.ItemSpacing.x;
+            ImGui::PushClipRect(at, ImVec2(cut, at.y + ImGui::GetTextLineHeightWithSpacing()), true);
+            ImGui::TextDisabled("%s", entry.folder.c_str());
+            ImGui::PopClipRect();
+            ImGui::SetItemTooltip("%s", entry.folder.c_str());
+            const ImVec2 next = ImGui::GetCursorPos();
+            ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - removeWidth, top + (next.y - style.ItemSpacing.y - top - ImGui::GetFrameHeight()) * 0.5f));
+            if (ImGui::Button("Remove"))
+                removed = i;
+            ImGui::SetCursorPos(next);
+            ImGui::PopID();
+        }
+        if (removed < m_games.size())
+        {
+            m_games.erase(m_games.begin() + ptrdiff_t(removed));
+            m_rejected.clear();
+        }
+
+        if (!m_games.empty())
+            ImGui::Spacing();
+        DropArea();
+        ImGui::EndChild();
+    }
+
     void App::SetupScreen()
     {
-        m_gameCheck.Request(m_gameFiles);
+        CheckAddedGames();
         m_spaceCheck.Request(m_output);
         // Free space changes while the window is open.
         if (std::chrono::steady_clock::now() - m_spaceTime > std::chrono::seconds(3))
@@ -939,33 +1207,25 @@ namespace
             m_spaceCheck.Refresh();
             m_spaceTime = std::chrono::steady_clock::now();
         }
-        const auto& game = m_gameCheck.Get();
         const auto& space = m_spaceCheck.Get();
         const ImGuiStyle& style = ImGui::GetStyle();
 
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-        ImGui::TextWrapped("Builds reliberty for this computer from your copy of Grand Theft Auto IV for Xbox 360.");
+        ImGui::TextWrapped("Builds reliberty for this computer from your copies of Grand Theft Auto IV and Episodes from Liberty City for Xbox 360: one of them, or both into the same folder.");
         ImGui::PopStyleColor();
         ImGui::Spacing();
 
-        // Label, path and Browse in one row; both labels in a column of the same width.
-        const float labelWidth = std::max(ImGui::CalcTextSize("Game files").x, ImGui::CalcTextSize("Install to").x) + style.ItemSpacing.x * 2;
+        GameList();
+
         const float browseWidth = ImGui::CalcTextSize("Browse…").x + style.FramePadding.x * 2;
-        auto folderRow = [&](const char* label, std::string* value, const char* hint)
-        {
-            ImGui::PushID(label);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(label);
-            ImGui::SameLine(labelWidth + style.WindowPadding.x);
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseWidth - style.ItemSpacing.x);
-            ImGui::InputTextWithHint("##path", hint, value);
-            ImGui::SameLine();
-            if (ImGui::Button("Browse…"))
-                PickFolder(value, *value);
-            ImGui::PopID();
-        };
-        folderRow("Game files", &m_gameFiles, "The game disc's contents: default.xex, common.rpf, …");
-        folderRow("Install to", &m_output, "The folder to play from");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Install to");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseWidth - style.ItemSpacing.x);
+        ImGui::InputTextWithHint("##output", "The folder to play from", &m_output);
+        ImGui::SameLine();
+        if (ImGui::Button("Browse…##output"))
+            PickFolder(false, m_output);
 
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("The game files in the install folder:");
@@ -980,8 +1240,15 @@ namespace
             ImGui::PopStyleColor(2);
             ImGui::SetItemTooltip("%s", tooltip);
         };
-        toggle("Copy", Builder::GameFilesMode::Copy, game && game->ok ? ("A copy of the game files (" + FormatSize(game->size) + ")").c_str()
-                                                                       : "A copy of the game files");
+        // What copying takes, without the games whose files are in the install folder already.
+        uint64_t copySize = 0;
+        for (const auto& entry : m_games)
+        {
+            if (!space || std::find(space->gameFiles.begin(), space->gameFiles.end(), entry.game.id) == space->gameFiles.end())
+                copySize += entry.size;
+        }
+        toggle("Copy", Builder::GameFilesMode::Copy, copySize != 0 ? ("A copy of the game files (" + FormatSize(copySize) + ")").c_str()
+                                                                   : "A copy of the game files");
         ImGui::SameLine(0, style.ItemSpacing.x * 0.5f);
         toggle("Link", Builder::GameFilesMode::Link, "A link to the game files, which stay where they are");
 
@@ -1003,10 +1270,11 @@ namespace
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttonSize.x);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (buttonSize.y - ImGui::GetFrameHeight()) * 0.5f);
 
-        const uint64_t copySize = m_mode == Builder::GameFilesMode::Copy && game && game->ok ? game->size : 0;
-        const uint64_t needed = Builder::kBuildSpace + copySize;
+        if (m_mode != Builder::GameFilesMode::Copy)
+            copySize = 0;
+        const uint64_t needed = Builder::kBuildSpace * std::max<size_t>(m_games.size(), 1) + copySize;
         const bool spaceOk = space && space->known && space->available >= needed;
-        const bool ready = game && game->ok && !m_output.empty() && spaceOk;
+        const bool ready = !m_games.empty() && m_addedFolders.empty() && !m_output.empty() && spaceOk;
         if (PrimaryButton("Build", buttonSize, ready) || (m_startNow && ready))
         {
             m_startNow = false;
@@ -1015,23 +1283,35 @@ namespace
 
         const float checksTop = ImGui::GetCursorPosY();
         ImGui::BeginChild("checks", ImVec2(-1, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-        const char* gameText = "Supported version of Grand Theft Auto IV for Xbox 360";
-        if (m_gameFiles.empty())
-            StatusLine(3, gameText, "Copy the contents of your game disc to a folder and choose it above.");
-        else if (!game)
-            StatusLine(0, gameText);
-        else
-            StatusLine(game->ok ? 1 : -1, gameText, game->message);
+        if (!m_addedFolders.empty())
+            StatusLine(0, "Checking " + m_addedFolders.front());
+        else if (m_games.empty())
+            StatusLine(3, "No game added yet", "Copy the contents of your game disc to a folder and add it above.");
+        for (const auto& reason : m_rejected)
+            StatusLine(2, reason.substr(0, reason.find(" Supported")), reason); // without the list of supported games
 
         if (m_output.empty() || !space || !space->known)
             StatusLine(m_output.empty() ? 3 : 0, "Free space in the install folder");
         else
             StatusLine(spaceOk ? 1 : -1, FormatSize(space->available) + " free, " + FormatSize(needed) + " needed",
-                "3 GB for the build" + std::string(copySize != 0 ? ", the rest for the copied game files" : ""));
-        if (space && space->existingBuild)
-            StatusLine(2, std::string("Existing ") + kGameExe + " will be replaced");
-        else if (space && space->otherFiles)
-            StatusLine(2, "The install folder has other files in it");
+                "3 GB for each game's build" + std::string(copySize != 0 ? ", the rest for the copied game files" : ""));
+        if (space)
+        {
+            std::string replaced;
+            for (const auto& entry : m_games)
+            {
+                const std::string name = Builder::ExecutableName(entry.game.id);
+                if (space->builds.count(name) != 0)
+                    replaced += (replaced.empty() ? "" : " and ") + name;
+            }
+            if (!replaced.empty())
+                StatusLine(2, "Existing " + replaced + " will be replaced");
+            if (space->builds.count(kOldGameExe) != 0)
+                StatusLine(2, std::string("The older ") + kOldGameExe + " in this folder stays as it is",
+                    "The new version has a name of its own for each game, such as " + Builder::ExecutableName("gta4-us") + ".");
+            if (space->builds.empty() && space->otherFiles)
+                StatusLine(2, "The install folder has other files in it");
+        }
 
         std::string computer = CpuName() + ", " + std::to_string(threads) + " threads, " + FormatSize(Builder::PhysicalMemory()) + " RAM, ";
         if (!m_vulkan)
@@ -1050,7 +1330,9 @@ namespace
     {
         SaveSettings();
         m_notice.clear();
+        m_rejected.clear();
         m_error.clear();
+        m_result = {};
         m_log.clear();
         m_progress = {};
         m_cancel = false;
@@ -1060,7 +1342,8 @@ namespace
 
         Builder::Options options;
         options.bundle = m_bundle;
-        options.gameFiles = StringPath(m_gameFiles);
+        for (const auto& entry : m_games)
+            options.gameFiles.push_back(StringPath(entry.folder));
         options.output = StringPath(m_output);
         options.gameFilesMode = m_mode;
         options.jobs = unsigned(std::max(0, m_jobs));
@@ -1068,9 +1351,11 @@ namespace
         m_builtOutput = options.output;
         m_worker = std::thread([this, options]()
         {
-            std::string error = Builder::Build(options, [this](const Builder::Progress& progress)
+            Builder::Result result = Builder::Build(options, [this](const Builder::Progress& progress)
             {
                 std::lock_guard lock(m_progressMutex);
+                if (progress.game.id != m_progress.game.id && progress.gameCount > 1)
+                    m_log.push_back(GameName(progress.game));
                 if (progress.step != m_progress.step || (progress.id == Builder::Step::Compile && progress.done != 0))
                 {
                     std::string line = progress.step;
@@ -1083,7 +1368,8 @@ namespace
                 m_progress = progress;
             });
             std::lock_guard lock(m_progressMutex);
-            m_error = std::move(error);
+            m_error = result.error;
+            m_result = std::move(result);
             m_workerDone = true;
         });
     }
@@ -1118,6 +1404,7 @@ namespace
 
         // The overall bar: finished steps by their usual share of the time, the running one by
         // its own progress. Copying the game files (~7 GB) takes as long as the rest or longer.
+        // Each game has the same share.
         float total = 0, done = 0;
         for (const StepInfo& step : kSteps)
         {
@@ -1128,7 +1415,14 @@ namespace
             else if (step.id == progress.id && progress.total != 0)
                 done += weight * float(progress.done) / float(progress.total);
         }
-        ImGui::TextUnformatted(m_cancel ? "Cancelling…" : "Building…");
+        const size_t games = std::max<size_t>(progress.gameCount, 1);
+        done = (done + total * float(progress.gameIndex)) / float(games);
+        std::string title = "Building";
+        if (!progress.game.id.empty())
+            title += " " + progress.game.title;
+        if (games > 1)
+            title += " (" + std::to_string(progress.gameIndex + 1) + " of " + std::to_string(games) + ")";
+        ImGui::TextUnformatted(m_cancel ? "Cancelling…" : (title + "…").c_str());
         ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("00:00").x);
         ImGui::TextDisabled("%s", FormatTime(elapsed).c_str());
         ImGui::ProgressBar(done / total, ImVec2(-1, ImGui::GetFontSize() * 0.6f), "");
@@ -1136,6 +1430,8 @@ namespace
 
         for (const StepInfo& step : kSteps)
         {
+            if (step.id == Builder::Step::CleanUp && progress.gameIndex + 1 < games)
+                continue; // once, after the last game
             std::string label = step.label;
             if (step.id == Builder::Step::PlaceGameFiles)
                 label = m_mode == Builder::GameFilesMode::Copy ? "Copy the game files" : "Link the game files";
@@ -1197,7 +1493,33 @@ namespace
         ImGui::PushStyleColor(ImGuiCol_Text, kTealLight);
         ImGui::TextWrapped("%s", PathString(fs::absolute(m_builtOutput)).c_str());
         ImGui::PopStyleColor();
-        ImGui::TextWrapped("Start %s there to play, or press Play.", kGameExe);
+        ImGui::Spacing();
+
+        const ImVec2 buttonSize(ImGui::GetFontSize() * 7, ImGui::GetFrameHeight() * 1.3f);
+        ImGui::BeginChild("games", ImVec2(-1, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        for (const auto& game : m_result.games)
+        {
+            const std::string name = Builder::ExecutableName(game.id);
+            ImGui::PushID(game.id.c_str());
+            const float top = ImGui::GetCursorPosY();
+            ImGui::TextUnformatted(GameName(game).c_str());
+            ImGui::TextDisabled("%s", name.c_str());
+            const ImVec2 next = ImGui::GetCursorPos();
+            ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - buttonSize.x, top + (next.y - ImGui::GetStyle().ItemSpacing.y - top - buttonSize.y) * 0.5f));
+            if (PrimaryButton("Play", buttonSize))
+            {
+                const fs::path exe = fs::absolute(m_builtOutput) / name;
+                if (Builder::StartDetached(exe, exe.parent_path()))
+                    m_quit = true;
+                else
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty builder", ("Could not start " + PathString(exe)).c_str(), m_window);
+            }
+            ImGui::SetCursorPos(next);
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        for (const auto& note : m_result.notes)
+            StatusLine(2, note);
 
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(0x3A2414));
@@ -1206,25 +1528,14 @@ namespace
         ImGui::EndChild();
         ImGui::PopStyleColor();
 
-        const ImVec2 buttonSize(ImGui::GetFontSize() * 7, ImGui::GetFrameHeight() * 1.3f);
-        const float spacing = ImGui::GetStyle().ItemSpacing.x;
         const float bottom = ImGui::GetWindowContentRegionMax().y - buttonSize.y;
         if (ImGui::GetCursorPosY() < bottom)
             ImGui::SetCursorPosY(bottom);
         if (ImGui::Button("Back", buttonSize))
             m_screen = Screen::Setup;
-        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttonSize.x * 2 - spacing);
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttonSize.x);
         if (ImGui::Button("Open folder", buttonSize))
             OpenFolder(m_builtOutput);
-        ImGui::SameLine();
-        if (PrimaryButton("Play", buttonSize))
-        {
-            const fs::path exe = fs::absolute(m_builtOutput) / kGameExe;
-            if (Builder::StartDetached(exe, exe.parent_path()))
-                m_quit = true;
-            else
-                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty builder", ("Could not start " + PathString(exe)).c_str(), m_window);
-        }
     }
 
     void App::FailedScreen()
@@ -1275,7 +1586,7 @@ namespace
         }
         // Once the screen has settled: some frames after the change, with the checks done.
         const bool settled = m_frame >= m_screenshotChanged + 20 &&
-            (screen != Screen::Setup || (!m_gameCheck.Busy() && !m_spaceCheck.Busy() && m_vulkan));
+            (screen != Screen::Setup || (!m_gameCheck.Busy() && m_addedFolders.empty() && !m_spaceCheck.Busy() && m_vulkan));
         const bool first = settled && !m_screenshotTaken;
         const bool periodic = screen == Screen::Building && now - m_screenshotTime > std::chrono::seconds(5);
         if (!first && !periodic)
@@ -1293,7 +1604,7 @@ namespace
         SDL_SavePNG(surface, PathString(m_screenshots / name).c_str());
         SDL_DestroySurface(surface);
         // Done: the build ended, or only the form was wanted.
-        if (first && (screen == Screen::Finished || screen == Screen::Failed || (screen == Screen::Setup && !m_startNow)))
+        if (first && (screen == Screen::Finished || screen == Screen::Failed || (screen == Screen::Setup && (!m_startNow || m_games.empty()))))
             m_quitFrame = m_frame + 1;
     }
 }

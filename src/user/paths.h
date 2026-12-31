@@ -1,5 +1,7 @@
 #pragma once
 
+#include <game_info.h>
+
 #define USER_DIRECTORY "reliberty"
 
 extern std::filesystem::path g_executableRoot;
@@ -15,15 +17,19 @@ const std::filesystem::path& GetConfigPath();
 const std::filesystem::path& GetUserPath();
 
 // The player's game copy (the Xbox 360 disc contents: default.xex, *.rpf, common/, xbox360/).
-// First directory containing default.xex among: --gamefiles <dir>, $RELIBERTY_GAMEFILES,
-// <executable dir>/gamefiles, $XDG_DATA_HOME/reliberty/gamefiles. Empty if none is found.
+// The first of these with a default.xex: --gamefiles <dir>, $RELIBERTY_GAMEFILES, then next to the
+// executable and in $XDG_DATA_HOME/reliberty: gamefiles-<id> and gamefiles. A plain gamefiles (what
+// installs had before there was more than one game) counts only when it holds exactly this game.
+// Empty if none is found, or if --gamefiles or $RELIBERTY_GAMEFILES names another game's files.
 void SetGameFilesOverride(const std::filesystem::path& path);
 const std::filesystem::path& GetGameFilesPath();
 std::vector<std::filesystem::path> GetGameFilesSearchPaths();
+// Folders the search passed over because of what is in them, and why: one line each.
+const std::vector<std::string>& GetGameFilesNotes();
 
 inline std::filesystem::path GetSavePath(bool = false)
 {
-    return GetUserPath() / "save";
+    return GetUserPath() / g_game.saveFolder;
 }
 
 inline std::filesystem::path GetSaveFilePath(bool = false)

@@ -6,7 +6,8 @@
 // A changed file is written over its old data when it fits in the old slot, or else appended past
 // the end of the real archive (the game reads all of common.rpf into memory, so growth costs
 // memory); its entry in the re-encrypted table of contents is updated, and reads of those ranges
-// are served from memory. Used for common.rpf:
+// are served from memory. Used for common.rpf, and for the episodes' DLC1/DLC.rpf and DLC2/DLC.rpf of
+// Episodes from Liberty City, which bring their own pause menu and texts under common/:
 //   data/frontend_menus.xml  an "Exit to <platform>" option in the Game menu
 //                            and Pause > Game > PC settings (user/game_menu_settings.h)
 //   text/*.gxt               their labels (RL_EXIT, RL_GFX)
@@ -19,12 +20,20 @@
 
 namespace RpfOverlay
 {
+    // "Exit to <platform>" jumps from the Game screen (SCR_GAME) to a multiplayer screen single
+    // player never shows; the host exits on that switch.
+    // settings: the Pause > Game > PC settings screen (see user/game_menu_settings.h);
+    // -1 when it could not be added.
+    struct MenuScreens { int32_t game; int32_t exit; int32_t settings; };
+
     struct Overlay
     {
         uint64_t originalSize = 0;
         // Byte ranges served instead of the file: the re-encrypted table of contents, changed files
         // that still fit in their slot (entries are 2 KB aligned), and the others after the end.
         std::vector<std::pair<uint64_t, std::vector<uint8_t>>> regions;
+        // The patched pause menu's screens.
+        std::optional<MenuScreens> menu;
 
         uint64_t Size() const
         {
@@ -42,14 +51,7 @@ namespace RpfOverlay
     // from the real file. Returns the number of valid bytes in `buffer`.
     uint32_t ApplyToRead(const Overlay& overlay, uint64_t offset, uint8_t* buffer, uint32_t length, uint32_t bytesRead);
 
-    // The pause menu's current screen (an index into frontend_menus.xml's <sMenuScreen> list).
-    inline constexpr uint32_t kCurrentMenuScreenAddress = 0x82BEC844;
-
-    // "Exit to <platform>" jumps from the Game screen (SCR_GAME) to a multiplayer screen single
-    // player never shows; the host exits on that switch.
-    // settings: the Pause > Game > PC settings screen (see user/game_menu_settings.h);
-    // -1 when it could not be added.
-    struct MenuScreens { int32_t game; int32_t exit; int32_t settings; };
+    // The screens of the patched pause menu, once an archive with one has been opened.
     std::optional<MenuScreens> MenuExitScreens();
 
     // "Linux", "Darwin", "FreeBSD", "Windows", ...

@@ -24,9 +24,9 @@ Known limits:
 
 - 60 fps is the ceiling: the game's audio thread paces the simulation
   ([engine notes](docs/engine-notes.md#frame-rate-locked-to-60-2026-11-27)).
-- Only the disc version of GTA IV is supported (see
-  [`recomp/config/supported-xex.txt`](recomp/config/supported-xex.txt)), not the Episodes from
-  Liberty City.
+- Only the US disc version of GTA IV is supported, without title updates.
+- [Episodes from Liberty City](docs/episodes.md) (US disc) is experimental: both episodes start and
+  can be played, but they have had little testing.
 - Release bundles exist for Linux x64 and Windows x64; on Linux arm64, build from source.
 
 ## Features
@@ -72,8 +72,8 @@ Known limits:
 
 ## Getting started
 
-You need your own copy of GTA IV for the Xbox 360: the contents of the disc (extract the ISO of a
-copy you own, e.g. with `extract-xiso`). See [`gamefiles/README.md`](gamefiles/README.md) for the
+You need your own copy of GTA IV or Episodes from Liberty City for the Xbox 360: the contents of the
+disc (extract the ISO of a copy you own, e.g. with `extract-xiso`). See [`gamefiles/README.md`](gamefiles/README.md) for the
 layout.
 
 ### With reliberty-builder (Linux x64, Windows x64)
@@ -84,15 +84,19 @@ layout.
 2. Start it. On Linux, make the AppImage executable first (`chmod +x`, or in the file's
    properties). On Windows, the first start unpacks it (a few seconds), and the file is not
    signed, so SmartScreen may ask: "More info", then "Run anyway".
-3. Choose the folder with the game files and an install folder, then **Build**. It takes about
-   2-3 minutes on a recent 8-core machine and needs about 3 GB (plus the game files, if you copy
-   them).
+3. Drop the folder with the game files onto the window, or pick it with **Choose folder…** (one folder
+   per game, if you have both), and choose an install folder, then **Build**. Each game takes about 2-3 minutes on a recent 8-core machine and needs
+   about 3 GB (plus the game files, if you copy them).
 4. **Play**.
 
 Linux needs glibc 2.38 or newer, Windows needs Windows 10 1903 or newer, and both a Vulkan 1.2
 GPU. The command line does the same: `reliberty-builder-….AppImage --cli`, or on Windows
 `reliberty-builder-cli.exe` in the unpacked folder. Details:
 [docs/builder.md](docs/builder.md).
+
+Every game gets its own executable in the install folder, `reliberty-gta4-us` and
+`reliberty-eflc-us`. Updating an older install: see
+[docs/builder.md](docs/builder.md#updating-an-older-install).
 
 The built game contains code recompiled from your `default.xex`, so it is for you only: don't
 share the install folder.
@@ -103,7 +107,7 @@ Needs only `podman`; everything else runs in a container.
 
 ```
 git clone --recursive https://github.com/azhvibes/reliberty.git && cd reliberty
-# put your game files into gamefiles/ first
+# put your game files into gamefiles/ first (or gamefiles-gta4-us/ and gamefiles-eflc-us/)
 tools/build/build.sh linux-x64-prod
 ```
 
@@ -112,13 +116,15 @@ tools/build/build.sh linux-x64-prod
 | `linux-x64-prod`, `linux-arm64-prod`, `windows-x64-prod` | playing: optimised, debug tools compiled out |
 | `linux-x64-dev`, `linux-arm64-dev`, `windows-x64-dev` | development: debug info, traces, captures, live switches |
 
-The game is `build/<preset>/dist/reliberty` (`reliberty.exe` for Windows). `--bundle` builds an
+The games are `build/<preset>/dist/reliberty-<game>` (`.exe` for Windows). `--bundle` builds an
 engine bundle for reliberty-builder instead. See [docs/building.md](docs/building.md).
 
 ## Running
 
-The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, `gamefiles/` next
-to the executable, then `gamefiles/` in the saves folder.
+The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, then
+`gamefiles-<game>/` and `gamefiles/` next to the executable and in the saves folder
+([details](gamefiles/README.md)). Settings are shared by the games; Episodes from Liberty City keeps
+its saves in `save-eflc/` instead of `save/`.
 
 | | Linux | Windows |
 |---|---|---|
@@ -170,6 +176,7 @@ view angle. To report a problem at a place, quote the bookmark's line.
 |---|---|
 | [docs/building.md](docs/building.md) | toolchain, presets, containers, what the build generates |
 | [docs/builder.md](docs/builder.md) | engine bundles and reliberty-builder |
+| [docs/episodes.md](docs/episodes.md) | Episodes from Liberty City: what differs from GTA IV |
 | [docs/debugging.md](docs/debugging.md) | debug switches, live triggers, captures, frame dumps |
 | [docs/engine-notes.md](docs/engine-notes.md) | what was found inside the game and the console, and why the code looks the way it does |
 | [test/README.md](test/README.md) | headless runs, input replays, device tests |

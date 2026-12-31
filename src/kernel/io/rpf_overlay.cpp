@@ -1,6 +1,8 @@
 #include "rpf_overlay.h"
+#include <game_info.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -62,52 +64,39 @@ namespace
         return true;
     }
 
-    std::optional<RpfOverlay::MenuScreens> g_menuScreens;
+    std::atomic<const RpfOverlay::MenuScreens*> g_menuScreens{ nullptr }; // in an overlay, never freed
 
     // Game menu: "PC settings" (see below) and an "Exit to <platform>" option.
     // The console build ignores MENUOPT_QUIT, so the exit option jumps to kExitScreen instead and
     // the host watches for that (kernel/xam.cpp).
-    bool PatchMenus(std::string& xml)
+    std::optional<RpfOverlay::MenuScreens> PatchMenus(std::string& xml)
     {
         const size_t screen = xml.find("enum=\"SCR_GAME\"");
         const size_t end = screen == std::string::npos ? std::string::npos : xml.find("END_OF_MENU_OPTIONS", screen);
         const size_t list = xml.find("<sMenuScreen>");
         if (end == std::string::npos || list == std::string::npos)
-            return false;
+            return std::nullopt;
 
-        // Screen indices: the order of the <menu> / <menu360> entries the 360 build parses.
-        int32_t index = 0, game = -1, exit = -1, settings = -1;
-        for (size_t at = xml.find('<', list + 1); at != std::string::npos && at < xml.find("</sMenuScreen>", list); at = xml.find('<', at + 1))
-        {
-            const bool menu = xml.compare(at, 6, "<menu ") == 0 || xml.compare(at, 9, "<menu360 ") == 0;
-            if (!menu)
-                continue;
-            const size_t tagEnd = xml.find('>', at);
-            const std::string tag = xml.substr(at, tagEnd - at);
-            if (tag.find("enum=\"SCR_GAME\"") != std::string::npos)
-                game = index;
-            else if (tag.find(fmt::format("enum=\"{}\"", kExitScreen)) != std::string::npos)
-                exit = index;
-            else if (tag.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen)) != std::string::npos)
-                settings = index;
-            index++;
-        }
-        if (game < 0 || exit < 0)
-            return false;
+        // The screens' numbers are fixed by the executable's table of names (GTA IV 0x820A84AC, EFLC
+        // 0x820B83A4: the same for these three), not by their order in the file: the episodes' menus
+        // list more screens before the exit one.
+        constexpr int32_t game = 0, settings = 1, exit = 27;
+        if (xml.find(fmt::format("enum=\"{}\"", kExitScreen)) == std::string::npos)
+            return std::nullopt;
 
         const size_t lineStart = xml.rfind('\n', end) + 1;
         // "PC settings" (user/game_menu_settings.h, its screen is set up below) and the exit option
         // last.
         const size_t valuesEnd = xml.find("</sMenuDisplayValue>");
         const size_t screenAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen));
-        const bool pcSettings = settings >= 0 && valuesEnd != std::string::npos && screenAt != std::string::npos &&
+        const bool pcSettings = valuesEnd != std::string::npos && screenAt != std::string::npos &&
             valuesEnd < screenAt && xml.find("</menu>", screenAt) != std::string::npos;
         xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n\r\n",
             kExitLabel, kExitScreen));
         if (pcSettings)
             xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n",
                 GameMenuSettings::kScreenTitle, GameMenuSettings::kScreen));
-        g_menuScreens = RpfOverlay::MenuScreens{ game, exit, -1 };
+        RpfOverlay::MenuScreens screens{ game, exit, -1 };
 
         // Pause > Game > PC settings: the ImGui settings window (ui/settings_menu.h) opens over a
         // screen of its own, the multiplayer Game tab, which single player never shows, its rows
@@ -117,7 +106,7 @@ namespace
         if (!pcSettings)
         {
             LOGN_WARNING("RpfOverlay: the settings screen was not found, no PC settings in the menu");
-            return true;
+            return screens;
         }
         const size_t settingsAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen)); // (moved by the insert)
         const size_t screenTag = xml.rfind("<menu", settingsAt);
@@ -133,8 +122,8 @@ namespace
             const size_t value = screenTag + header + 12;
             xml.replace(value, xml.find('"', value) - value, GameMenuSettings::kScreenTitle);
         }
-        g_menuScreens->settings = settings;
-        return true;
+        screens.settings = settings;
+        return screens;
     }
 
     // --skip-intro: the boot sequence (legal screen 6 s, R* Games 4 s, R* North 3.2 s, GTA IV logo
@@ -222,7 +211,8 @@ namespace
         return true;
     }
 
-    std::unique_ptr<RpfOverlay::Overlay> BuildCommon(const std::filesystem::path& path)
+    // `root`: the folder in the archive that holds data/ and text/ ("" or "common/").
+    std::unique_ptr<RpfOverlay::Overlay> BuildCommon(const std::filesystem::path& path, const std::string& root)
     {
         std::ifstream file(path, std::ios::binary);
         uint8_t header[20];
@@ -259,8 +249,8 @@ namespace
                 for (uint32_t child = first; child < first + count && child < entryCount; child++)
                     walk(child, full);
             }
-            else
-                files[full] = index;
+            else if (full.compare(0, root.size(), root) == 0)
+                files[full.substr(root.size())] = index;
         };
         walk(0, "");
 
@@ -316,6 +306,7 @@ namespace
             Store32(e + 8, uint32_t(at));
             Store32(e + 12, uint32_t(data.size())); // stored uncompressed
             overlay->regions.emplace_back(at, data);
+            return at;
         };
 
         uint32_t changed = 0;
@@ -324,8 +315,9 @@ namespace
             if (auto data = readEntry(it->second))
             {
                 std::string xml(data->begin(), data->end());
-                if (PatchMenus(xml))
+                if (const auto screens = PatchMenus(xml))
                 {
+                    overlay->menu = screens;
                     replace(it->second, std::vector<uint8_t>(xml.begin(), xml.end()));
                     changed++;
                 }
@@ -382,14 +374,15 @@ namespace
             return nullptr;
         overlay->regions.emplace_back(0x800, std::move(toc));
         LOGF_UTILITY("RpfOverlay: {} file(s) changed in {} (\"{}\" in the Game menu), {} bytes added", changed,
-            path.filename().string(), label, overlay->Size() - overlay->originalSize);
+            root.empty() ? path.filename().string() : path.parent_path().filename().string() + "/" + path.filename().string(), label, overlay->Size() - overlay->originalSize);
         return overlay;
     }
 }
 
 std::optional<RpfOverlay::MenuScreens> RpfOverlay::MenuExitScreens()
 {
-    return g_menuScreens;
+    const MenuScreens* screens = g_menuScreens.load(std::memory_order_acquire);
+    return screens != nullptr ? std::optional(*screens) : std::nullopt;
 }
 
 const char* RpfOverlay::PlatformName()
@@ -419,7 +412,14 @@ const RpfOverlay::Overlay* RpfOverlay::Get(const std::filesystem::path& archive)
     {
         std::string name = canonical.filename().string();
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        it = s_overlays.emplace(canonical, name == "common.rpf" ? BuildCommon(canonical) : nullptr).first;
+        std::unique_ptr<Overlay> overlay;
+        if (name == "common.rpf")
+            overlay = BuildCommon(canonical, "");
+        else if (g_game.episodeArchives && name == "dlc.rpf")
+            overlay = BuildCommon(canonical, "common/");
+        it = s_overlays.emplace(canonical, std::move(overlay)).first;
+        if (it->second != nullptr && it->second->menu)
+            g_menuScreens.store(&*it->second->menu, std::memory_order_release);
     }
     return it->second.get();
 }

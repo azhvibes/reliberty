@@ -633,8 +633,8 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
   - So the option is `MENUOPT_JUMP_NEXT_MENU` to a screen single player never shows (first
     `SCR_NETWORK_GAME`, since 2026-11-19 `SCR_PLAYERSETTINGS_MALE_ZOMBIE`, see below).
     `XamInputGetState` watches the current screen (`0x82BEC844`, the SCR_* enum value, which is
-    also the order of `<menu>`/`<menu360>` in the XML: Game 0, network Game 1, Brief 2, Map 3, ...;
-    the screen name table is at `0x820A84A8`) and exits on the switch from Game to that screen.
+    fixed by the executable's table of names at `0x820A84AC`: Game 0, network Game 1, Brief 2, Map 3,
+    ..., the exit screen 27) and exits on the switch from Game to that screen.
   - Menu internals seen on the way: screens at `0x82142B00` (24 bytes, +16 options, +20 count);
     options are 22 bytes with the action as the first byte.
 - **Clean exits.** `XamLoaderTerminateTitle`, `XamLoaderLaunchTitle` and `HalReturnToFirmware`

@@ -1,6 +1,7 @@
 # Your game copy. Never commit anything from the game (see gamefiles/README.md).
 /gamefiles/*
 !/gamefiles/README.md
+/gamefiles-*
 
 # Everything produced by a build, including the C++ recompiled from default.xex and the
 # shader cache recompiled from the game's shaders: both are derived from the game.

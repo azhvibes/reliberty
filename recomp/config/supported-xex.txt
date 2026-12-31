@@ -1,3 +1,0 @@
-# SHA-1 of the default.xex versions reliberty is made for (reliberty-builder refuses others).
-# GTA IV for Xbox 360, disc version.
-7649d7680434e0cf3c0e1ca7da1348ec0b650e3a

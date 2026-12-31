@@ -35,6 +35,7 @@ set(RELIBERTY_CXX_SOURCES
 
     "kernel/imports.cpp"
     "kernel/aes_ecb.cpp"
+    "kernel/crypt.cpp"
     "kernel/thread_profile.cpp"
     "kernel/xdm.cpp"
     "kernel/heap.cpp"
@@ -73,6 +74,28 @@ set(RELIBERTY_CXX_SOURCES
     "hid/gyro.cpp"
     "hid/driver/sdl_hid.cpp"
 
+    "ui/game_window.cpp"
+    "ui/cheats_menu.cpp"
+    "ui/imgui_menu.cpp"
+    "ui/settings_menu.cpp"
+
+    "user/config.cpp"
+    "user/game_menu_settings.cpp"
+    "user/persistent_storage_manager.cpp"
+    "user/registry.cpp"
+    "user/paths.cpp"
+
+    "utils/bit_stream.cpp"
+    "utils/ring_buffer.cpp"
+)
+
+# Compiled once per game: hooks on the game's functions and what depends on its structures.
+set(RELIBERTY_GAME_SOURCES
+    "hooks/game_info.cpp"
+    "hooks/system_hooks.cpp"
+    "hooks/gpu_hooks.cpp"
+    "hooks/game_hooks.cpp"
+
     "patches/gta4_patches.cpp"
     "patches/gta4_aspect_ratio_patches.cpp"
     "patches/gta4_input_patches.cpp"
@@ -89,20 +112,6 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
     "patches/gta4_script_commands.cpp" # the game's script commands from the host (#51)
     "patches/gta4_cheats.cpp" # cheats menu actions (#53)
-
-    "ui/game_window.cpp"
-    "ui/cheats_menu.cpp"
-    "ui/imgui_menu.cpp"
-    "ui/settings_menu.cpp"
-
-    "user/config.cpp"
-    "user/game_menu_settings.cpp"
-    "user/persistent_storage_manager.cpp"
-    "user/registry.cpp"
-    "user/paths.cpp"
-
-    "utils/bit_stream.cpp"
-    "utils/ring_buffer.cpp"
 )
 
 set(RELIBERTY_THIRDPARTY_SOURCES
@@ -148,43 +157,18 @@ GenerateVersionSources(
     SHOW_BUILD_TYPE ${SHOW_GIT_INFO_AND_BUILD_TYPE}
 )
 
-# The engine is a library; the executable is the engine plus the game's code (reliberty_recomp,
-# recompiled from the player's default.xex). reliberty-builder (issue #75) links the same engine
-# archive, built without game files, against code it generates on the player's machine.
-add_library(reliberty_engine STATIC ${RELIBERTY_CXX_SOURCES} ${RELIBERTY_THIRDPARTY_SOURCES})
-
-if (RELIBERTY_DEBUG_TOOLS)
-    target_compile_definitions(reliberty_engine PRIVATE RELIBERTY_DEBUG_TOOLS=1)
-endif()
-
+# The engine is two kinds of static library (docs/building.md "The engine's libraries"):
+#   reliberty_shared     libreliberty.a: everything that does not depend on the game, compiled once
+#   reliberty_game_<id>  libreliberty_game.a, one per game: hooks/ and patches/, which name guest
+#                        functions and addresses, and g_game (game_info.h)
+# reliberty-<id> is both plus the game's code (reliberty_recomp_<id>, recompiled from the player's
+# default.xex). reliberty-builder (issue #75) links the same archives, built without game files,
+# against code it generates on the player's machine.
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")
     find_package(PkgConfig REQUIRED)
     find_package(X11 REQUIRED)
     pkg_search_module(GLIB REQUIRED glib-2.0)
     pkg_search_module(GIO REQUIRED gio-2.0)
-endif()
-
-target_link_libraries(reliberty_engine PRIVATE
-    fmt::fmt
-    libzstd_static
-    o1heap
-    XenonUtils
-    SDL3::SDL3-static
-    tomlplusplus::tomlplusplus
-    xxHash::xxhash
-    plume
-    ffmpeg
-    ${X11_LIBRARIES} ${GLIB_LIBRARIES} ${GIO_LIBRARIES}
-)
-# RPF archive decryption: tiny-AES (kernel/aes_ecb.cpp).
-target_include_directories(reliberty_engine PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
-target_compile_definitions(reliberty_engine PRIVATE AES256=1)
-
-if (WIN32)
-    # 8 MB host stacks. The recompiled code runs on the host stack; Linux threads already get
-    # that, and a Windows exe defaults to 1 MB. std::thread inherits the image's reserve.
-    target_link_options(reliberty_engine INTERFACE "-Wl,--stack,8388608")
-    target_link_libraries(reliberty_engine PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
 endif()
 
 # The ImGui menus' font (ui/imgui_menu.cpp): Roboto Medium from imgui's fonts, as a byte array.
@@ -195,19 +179,6 @@ if (NOT EXISTS "${RELIBERTY_MENU_FONT_HEADER}" OR "${RELIBERTY_MENU_FONT}" IS_NE
     string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," font_bytes "${font_hex}")
     file(WRITE "${RELIBERTY_MENU_FONT_HEADER}" "#pragma once\n#include <cstdint>\ninline constexpr uint8_t g_robotoMedium[] = { ${font_bytes} };\n")
 endif()
-
-target_include_directories(reliberty_engine PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_BINARY_DIR}        # version.h
-    "${CMAKE_CURRENT_BINARY_DIR}/gpu"  # gpu/shader/hlsl/*.spirv.h
-    "${CMAKE_CURRENT_SOURCE_DIR}/api"
-    ${RELIBERTY_THIRDPARTY_INCLUDES}
-)
-if (CMAKE_SYSTEM_NAME MATCHES "Linux")
-    target_include_directories(reliberty_engine PRIVATE ${X11_INCLUDE_DIR} ${GLIB_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS})
-endif()
-
-target_precompile_headers(reliberty_engine PRIVATE "stdafx.h")
 
 # Host shaders (HLSL -> SPIR-V headers in the build directory).
 function(compile_shader FILE_PATH TARGET_NAME)
@@ -220,7 +191,7 @@ function(compile_shader FILE_PATH TARGET_NAME)
         COMMAND ${DIRECTX_DXC_TOOL} -T ${TARGET_NAME} -HV 2021 -all-resources-bound -spirv -fvk-use-dx-layout ${ARGN} -E shaderMain -Fh ${OUTPUT_FILE_PATH} ${HLSL_FILE_PATH} -Vn g_${HLSL_NAME}_spirv
         DEPENDS ${HLSL_FILE_PATH}
     )
-    target_sources(reliberty_engine PRIVATE ${OUTPUT_FILE_PATH})
+    set_property(GLOBAL APPEND PROPERTY RELIBERTY_HOST_SHADERS ${OUTPUT_FILE_PATH})
 endfunction()
 
 function(compile_vertex_shader FILE_PATH)
@@ -259,42 +230,130 @@ compile_pixel_shader(resolve_msaa_depth_2x)
 compile_pixel_shader(resolve_msaa_depth_4x)
 compile_pixel_shader(resolve_msaa_depth_8x)
 
-# The <ppc/...> headers the engine is compiled against: made without the game files
-# (tools/build/engine_ppc_headers.cmake), so the engine can be built once and shipped.
-# reliberty_recomp checks that its generated ppc_config.h is the committed one.
-set(RELIBERTY_ENGINE_PPC_DIR "${CMAKE_CURRENT_BINARY_DIR}/engine-ppc")
-file(GLOB_RECURSE RELIBERTY_ENGINE_SCANNED CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
-add_custom_command(
-    OUTPUT "${RELIBERTY_ENGINE_PPC_DIR}/ppc/ppc_recomp_shared.h"
-    COMMAND ${CMAKE_COMMAND}
-        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
-        "-DCONFIG=${CMAKE_SOURCE_DIR}/recomp/config/ppc_config.h"
-        "-DTEMPLATE=${RELIBERTY_TOOLS_ROOT}/XenonRecomp/XenonUtils/ppc_context.h"
-        "-DOUT=${RELIBERTY_ENGINE_PPC_DIR}"
-        -P "${RELIBERTY_TOOLS_ROOT}/build/engine_ppc_headers.cmake"
-    DEPENDS ${RELIBERTY_ENGINE_SCANNED}
-        "${CMAKE_SOURCE_DIR}/recomp/config/ppc_config.h"
-        "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/XenonUtils/ppc_context.h"
-        "${RELIBERTY_TOOLS_ROOT}/build/engine_ppc_headers.cmake"
-    COMMENT "Engine <ppc/...> headers"
-)
-target_sources(reliberty_engine PRIVATE "${RELIBERTY_ENGINE_PPC_DIR}/ppc/ppc_recomp_shared.h")
-target_include_directories(reliberty_engine PRIVATE
-    "${RELIBERTY_ENGINE_PPC_DIR}"
-    "${CMAKE_SOURCE_DIR}/recomp"  # <shader/shader_cache.h>
-    "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/simde"
-)
+get_property(RELIBERTY_HOST_SHADERS GLOBAL PROPERTY RELIBERTY_HOST_SHADERS)
 
-# Whole archive: the generated code defines every guest function as a weak symbol, and a weak
-# definition does not pull the engine's strong override (a hook) out of a normal archive.
-# With RELIBERTY_ENGINE_BUNDLE the executable is never built: its link command is the template
-# for reliberty-builder's (tools/build/make-bundle.sh).
-add_executable(reliberty reliberty.cpp)
-target_link_libraries(reliberty PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,reliberty_engine>" reliberty_recomp)
-# The Windows prod exe is a window program: started from Explorer or reliberty-builder's Play, a
-# console program gets a console window of its own, which took the focus from the fullscreen game
-# (no input or sound until Alt+Tab). ShowConsole in config.toml opens one when wanted. Dev builds
-# keep theirs for the log.
-if (WIN32 AND NOT RELIBERTY_DEBUG_TOOLS)
-    set_target_properties(reliberty PROPERTIES WIN32_EXECUTABLE TRUE)
-endif()
+# The <ppc/...> headers the engine is compiled against, made without the game files
+# (tools/build/engine_ppc_headers.cmake), so the engine can be built once and shipped. ARGN: the
+# script's options. reliberty_recomp_<id> checks that its generated ppc_config.h is the committed one.
+file(GLOB_RECURSE RELIBERTY_ENGINE_SCANNED CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/*.inl")
+function(reliberty_ppc_headers target ppc_dir)
+    cmake_parse_arguments(ARG "" "" "OPTIONS;INPUTS" ${ARGN})
+    add_custom_command(
+        OUTPUT "${ppc_dir}/ppc/ppc_recomp_shared.h"
+        COMMAND ${CMAKE_COMMAND}
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DTEMPLATE=${RELIBERTY_TOOLS_ROOT}/XenonRecomp/XenonUtils/ppc_context.h"
+            "-DOUT=${ppc_dir}"
+            ${ARG_OPTIONS}
+            -P "${RELIBERTY_TOOLS_ROOT}/build/engine_ppc_headers.cmake"
+        DEPENDS ${RELIBERTY_ENGINE_SCANNED} ${ARG_INPUTS}
+            "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/XenonUtils/ppc_context.h"
+            "${RELIBERTY_TOOLS_ROOT}/build/engine_ppc_headers.cmake"
+        COMMENT "<ppc/...> headers of ${target}"
+    )
+    target_sources(${target} PRIVATE "${ppc_dir}/ppc/ppc_recomp_shared.h")
+    target_include_directories(${target} PRIVATE "${ppc_dir}")
+endfunction()
+
+# What both kinds of library are compiled with.
+function(reliberty_engine_library target)
+    if (RELIBERTY_DEBUG_TOOLS)
+        target_compile_definitions(${target} PRIVATE RELIBERTY_DEBUG_TOOLS=1)
+    endif()
+
+    target_link_libraries(${target} PRIVATE
+        fmt::fmt
+        libzstd_static
+        o1heap
+        XenonUtils
+        SDL3::SDL3-static
+        tomlplusplus::tomlplusplus
+        xxHash::xxhash
+        plume
+        ffmpeg
+        ${X11_LIBRARIES} ${GLIB_LIBRARIES} ${GIO_LIBRARIES}
+    )
+    # RPF archive decryption: tiny-AES (kernel/aes_ecb.cpp).
+    target_include_directories(${target} PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
+    target_compile_definitions(${target} PRIVATE AES256=1)
+
+    if (WIN32)
+        target_link_libraries(${target} PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
+    endif()
+
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_BINARY_DIR}        # version.h, known_games.h
+        "${CMAKE_CURRENT_BINARY_DIR}/gpu"  # gpu/shader/hlsl/*.spirv.h
+        "${CMAKE_CURRENT_SOURCE_DIR}/api"
+        "${CMAKE_SOURCE_DIR}/recomp"       # <shader/shader_cache.h>
+        "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/simde"
+        ${RELIBERTY_THIRDPARTY_INCLUDES}
+    )
+    if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+        target_include_directories(${target} PRIVATE ${X11_INCLUDE_DIR} ${GLIB_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS})
+    endif()
+
+    target_precompile_headers(${target} PRIVATE "stdafx.h")
+endfunction()
+
+# The supported games' names, for messages about the wrong game's files.
+set(RELIBERTY_KNOWN_GAMES "")
+foreach(id IN LISTS RELIBERTY_SUPPORTED_GAMES)
+    string(APPEND RELIBERTY_KNOWN_GAMES "    { \"${id}\", \"${RELIBERTY_${id}_title}\", ${RELIBERTY_${id}_media_id} },\n")
+endforeach()
+configure_file("res/known_games.h.template" "${CMAKE_CURRENT_BINARY_DIR}/known_games.h" @ONLY)
+
+add_library(reliberty_shared STATIC ${RELIBERTY_CXX_SOURCES} ${RELIBERTY_THIRDPARTY_SOURCES} ${RELIBERTY_HOST_SHADERS})
+set_target_properties(reliberty_shared PROPERTIES OUTPUT_NAME reliberty)
+reliberty_engine_library(reliberty_shared)
+reliberty_ppc_headers(reliberty_shared "${CMAKE_CURRENT_BINARY_DIR}/shared"
+    OPTIONS "-DSHARED=ON" "-DCONFIG=${RELIBERTY_gta4-us_DIR}/ppc_config.h"
+    INPUTS "${RELIBERTY_gta4-us_DIR}/ppc_config.h")
+
+foreach(id IN LISTS RELIBERTY_GAMES)
+    set(game_dir "${CMAKE_CURRENT_BINARY_DIR}/games/${id}")
+    set(dir "${RELIBERTY_${id}_DIR}")
+
+    add_library(reliberty_game_${id} STATIC ${RELIBERTY_GAME_SOURCES})
+    set_target_properties(reliberty_game_${id} PROPERTIES OUTPUT_NAME reliberty_game ARCHIVE_OUTPUT_DIRECTORY "${game_dir}")
+    reliberty_engine_library(reliberty_game_${id})
+    string(TOUPPER "${RELIBERTY_${id}_game}" game)
+    target_compile_definitions(reliberty_game_${id} PRIVATE RELIBERTY_GAME_${game}=1)
+    foreach(key game region title media_id image_size)
+        set(${key} "${RELIBERTY_${id}_${key}}")
+    endforeach()
+    configure_file("res/game_config.h.template" "${game_dir}/game_config.h" @ONLY)
+
+    set(options "-DCONFIG=${dir}/ppc_config.h")
+    set(inputs "${dir}/ppc_config.h")
+    if (EXISTS "${dir}/addresses.txt")
+        list(APPEND options "-DADDRESSES=${dir}/addresses.txt")
+        list(APPEND inputs "${dir}/addresses.txt")
+    endif()
+    reliberty_ppc_headers(reliberty_game_${id} "${game_dir}" OPTIONS ${options} INPUTS ${inputs})
+
+    # Whole archives: the generated code defines every guest function as a weak symbol, and a weak
+    # definition does not pull the engine's strong override (a hook) out of a normal archive.
+    # With RELIBERTY_ENGINE_BUNDLE the executable is never built: its link command is the template
+    # for reliberty-builder's (tools/build/make_bundle.py).
+    set(recomp reliberty_recomp_${id})
+    if (RELIBERTY_ENGINE_BUNDLE)
+        set(recomp reliberty_recomp)
+    endif()
+    add_executable(reliberty-${id} reliberty.cpp)
+    target_link_libraries(reliberty-${id} PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,reliberty_shared,reliberty_game_${id}>" ${recomp})
+    if (WIN32)
+        # 8 MB host stacks. The recompiled code runs on the host stack; Linux threads already get
+        # that, and a Windows exe defaults to 1 MB. std::thread inherits the image's reserve.
+        target_link_options(reliberty-${id} PRIVATE "-Wl,--stack,8388608")
+        # The Windows prod exe is a window program: started from Explorer or reliberty-builder's
+        # Play, a console program gets a console window of its own, which took the focus from the
+        # fullscreen game (no input or sound until Alt+Tab). ShowConsole in config.toml opens one
+        # when wanted. Dev builds keep theirs for the log.
+        if (NOT RELIBERTY_DEBUG_TOOLS)
+            set_target_properties(reliberty-${id} PROPERTIES WIN32_EXECUTABLE TRUE)
+        endif()
+    endif()
+endforeach()

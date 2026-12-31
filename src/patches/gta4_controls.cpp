@@ -78,23 +78,31 @@ namespace
     constexpr uint32_t kVehAttack = 38;
     constexpr uint32_t kVehMoveFirst = 30, kVehMoveLast = 33; // steer, lean / pitch
 
+    // Fields of the player info and the ped that moved in EFLC (its CPed is 16 to 32 bytes larger).
+#ifdef RELIBERTY_GAME_EFLC
+    constexpr uint32_t kInfoPed = 1400, kPedFlags = 572, kPedVehicle = 2688;
+#else
+    constexpr uint32_t kInfoPed = 1384, kPedFlags = 568, kPedVehicle = 2656;
+#endif
+    constexpr uint32_t kVehicleDriver = 3904;
+
     // The player's ped (sub_822FDDA0(0): the player index at 0x82A2CFC8, the player infos at
     // 0x82C51C10, the ped at +1384) drives a vehicle (sub_82236588: ped+568 bit 0x20000000, the
     // vehicle at ped+2656, its driver at vehicle+3904).
     bool PlayerDriving()
     {
         auto load = [](uint32_t address) { return ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(address))); };
-        const uint32_t player = load(0x82A2CFC8);
+        const uint32_t player = load(GuestAddress(0x82A2CFC8));
         if (player >= 32)
             return false;
-        const uint32_t info = load(0x82C51C10 + player * 4);
+        const uint32_t info = load(GuestAddress(0x82C51C10) + player * 4);
         if (info == 0)
             return false;
-        const uint32_t ped = load(info + 1384);
-        if (ped == 0 || (load(ped + 568) & 0x20000000) == 0)
+        const uint32_t ped = load(info + kInfoPed);
+        if (ped == 0 || (load(ped + kPedFlags) & 0x20000000) == 0)
             return false;
-        const uint32_t vehicle = load(ped + 2656);
-        return vehicle != 0 && load(vehicle + 3904) == ped;
+        const uint32_t vehicle = load(ped + kPedVehicle);
+        return vehicle != 0 && load(vehicle + kVehicleDriver) == ped;
     }
 
     // The script pad's button (PAD_BUTTON number) each menu action presses for the scripts.
@@ -316,7 +324,9 @@ namespace
 
 bool GTA4Controls::IsPauseMenuActive()
 {
-    return *static_cast<const uint8_t*>(g_memory.Translate(kPauseMenuActiveAddress)) != 0;
+    // The byte the IS_PAUSE_MENU_ACTIVE native returns (sub_8259B7D0); CControl::Update then only
+    // updates the frontend mapper.
+    return *static_cast<const uint8_t*>(g_memory.Translate(GuestAddress(0x82BEC860))) != 0;
 }
 
 float GTA4Controls::MouseRadiansPerCount()

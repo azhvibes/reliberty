@@ -1,0 +1,11 @@
+# A game version reliberty supports. The folder's name is its id: <game>-<region>, as in
+# reliberty-gta4-us and gamefiles-gta4-us. CMake, tools/build and the engine bundle read this file
+# (docs/building.md "Supported games"); one `key = value` per line.
+game = "gta4"
+region = "us"
+title = "Grand Theft Auto IV"
+# SHA-1 of default.xex (disc version, no title updates).
+xex_sha1 = "7649d7680434e0cf3c0e1ca7da1348ec0b650e3a"
+# From default.xex's header: the media ID and the size of the image.
+media_id = 0x6AC07221
+image_size = 0x11F0000

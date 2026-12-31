@@ -3,6 +3,7 @@
 
 #ifdef RELIBERTY_DEBUG_TOOLS
 
+#include "gta4_lod_pool.h"
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
@@ -15,9 +16,9 @@
 
 namespace
 {
-    constexpr uint32_t kPoolGlobal = 0x8302D63C;
-    constexpr uint32_t kBoundsModuleGlobal = 0x82A3D6FC;
-    constexpr uint32_t kChainManagerGlobal = 0x8312F1C4;
+    constexpr uint32_t kPoolGlobal = GuestAddress(0x8302D63C);
+    constexpr uint32_t kBoundsModuleGlobal = GuestAddress(0x82A3D6FC);
+    constexpr uint32_t kChainManagerGlobal = GuestAddress(0x8312F1C4);
 
     uint16_t GuestU16(uint32_t address)
     {
@@ -381,10 +382,10 @@ void BoundsStore::Poll()
     const uint32_t manager = GuestU32(kChainManagerGlobal);
     if (GuestReadable(manager, 192))
     {
-        const uint32_t nodeCap = GuestU16(manager + 38);
-        const uint32_t nodeUsed = GuestU16(manager + 42);
-        const uint32_t entryCap = GuestU16(manager + 128);
-        const uint32_t entryUsed = GuestU16(manager + 130);
+        const uint32_t nodeCap = GuestU16(manager + LodPool::kCapacity);
+        const uint32_t nodeUsed = GuestU16(manager + LodPool::kUsed);
+        const uint32_t entryCap = GuestU16(manager + LodPool::kSlots - 4);
+        const uint32_t entryUsed = GuestU16(manager + LodPool::kSlots - 2);
         static uint32_t s_lastNodeUsed = 0xFFFFFFFF, s_lastEntryUsed = 0xFFFFFFFF;
         if (nodeUsed != s_lastNodeUsed || entryUsed != s_lastEntryUsed)
         {
