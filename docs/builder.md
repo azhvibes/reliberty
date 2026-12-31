@@ -18,6 +18,7 @@ x64 presets; see "Windows" below for what differs there):
 ```
 reliberty-builder        the builder's window (issue #92)
 reliberty-builder-cli    the same builder on the command line
+launcher/                reliberty, the launcher (launcher.md), ready to run
 manifest.toml            the supported games, compile and link command templates, file paths
 lib/                     libreliberty.a and every other archive the games share
 lib/<id>/                libreliberty_game.a, the engine's part for that game
@@ -104,8 +105,8 @@ the game files that will be copied, the executables that will be replaced, an ol
 The window opens as tall as that form, so it fits 1280x720 handhelds. Building
 shows which game is being built, its steps, an overall bar, the compiled files (when there is room) and Cancel, which stops
 the running tools (a process group on Linux, a job object on Windows). The work folder stays
-after a cancel or a failure, so the next build continues where it stopped. The last screen has a Play button for
-each game (starts it detached and closes the builder), Open folder and the warning not to share the folder.
+after a cancel or a failure, so the next build continues where it stopped. The last screen lists the games built, with Play
+(starts the launcher detached and closes the builder), Open folder and the warning not to share the folder.
 
 - The form's values are kept in SDL's preference folder (`reliberty/builder/settings.ini` under
   `~/.local/share` or `%APPDATA%`); the install folder starts as `Games/reliberty` in the home
@@ -133,6 +134,7 @@ reliberty-builder-cli --game-files <disc contents> [--game-files <another game>]
 The output folder:
 
 ```
+reliberty            the launcher
 reliberty-gta4-us    gamefiles-gta4-us/
 reliberty-eflc-us    gamefiles-eflc-us/
 ```
@@ -154,6 +156,7 @@ in its `logs/`:
 7. `<output>/gamefiles-<id>`: a link to the game files (default), a copy (`--copy-game-files`), or
    nothing (`--no-game-files`). A real folder with the game there is kept, whatever was asked for:
    it may be the player's only copy.
+8. Once, after the last game: the launcher, `<output>/reliberty`.
 
 Steps whose inputs have not changed are skipped when `.reliberty-build` is still there: kept with
 `--keep-work`, or left by a build that failed or was cancelled. The work folders of all games go
@@ -163,15 +166,17 @@ when the last one is done.
 
 Up to v0.10.0 there was one game, `reliberty` with `gamefiles`. Building into such a folder:
 
-- `reliberty` (`reliberty.exe`) stays as it is. The new version is `reliberty-gta4-us`; shortcuts
-  have to be changed to it.
+- `reliberty` (`reliberty.exe`) becomes the launcher, so shortcuts keep working: with GTA IV alone it
+  starts the game at once. If GTA IV is not among the games built, the old executable is renamed to
+  `reliberty-gta4-us` first and the launcher starts it. (The builder tells the two apart by a marker in
+  the launcher.)
 - `gamefiles`, when it is a real folder with the game being built, is renamed to `gamefiles-<id>`,
-  and `gamefiles` becomes a link to it, so the old executable and links to the folder still work.
+  and `gamefiles` becomes a link to it, so links to the folder still work.
   Nothing is copied. Where links cannot be made it is left alone, and the new version reads it under
   its old name.
 - `gamefiles` that is a link already, or holds another game, is left alone.
 
-This happens after that game has been linked: a build that fails or is cancelled earlier changes
+The game files are touched after that game has been linked, `reliberty` when all games are done: a build that fails or is cancelled earlier changes
 nothing. Saves and settings are used as they are.
 
 ## Releases

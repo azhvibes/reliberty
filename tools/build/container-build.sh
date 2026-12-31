@@ -282,6 +282,7 @@ if [ "$OS" = windows ]; then
     fi
     # vcpkg's DLL copy after the link runs powershell.exe; the exe is static anyway.
     CMAKE_EXTRA+=(-DVCPKG_APPLOCAL_DEPS=OFF)
+    [ "$BUNDLE" = 1 ] && CMAKE_EXTRA+=(-DRELIBERTY_BUILDER_ICON="$SHIP_BUILD/reliberty-builder.ico")
 fi
 
 # vcpkg.json lists no packages, and vcpkg-tool has no Linux arm64 build: on an aarch64 machine the
@@ -317,10 +318,11 @@ cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \
 if [ "$BUNDLE" = 1 ]; then
     log "Stage 2: building the engine bundle ($PRESET)"
     # reliberty_recomp is the placeholder: building it checks that its compile command works.
-    cmake --build "$TARGET_BUILD" --target reliberty_shared "${GAMES[@]/#/reliberty_game_}" reliberty_recomp -j "$JOBS"
+    cmake --build "$TARGET_BUILD" --target reliberty_shared "${GAMES[@]/#/reliberty_game_}" reliberty_recomp reliberty-launcher -j "$JOBS"
     # An aarch64 machine builds with its own LLVM and ships the x86_64-hosted one of the same release.
     python3 -I "$SRC/tools/build/make_bundle.py" --build "$TARGET_BUILD" --out "$TARGET_BUILD/bundle" \
         --preset "$PRESET" "${GAMES[@]/#/--game=}" --host-bin "$BUNDLE_BIN" --dxc "$DXC_DIR" --src "$SRC" --toolchain /opt/llvm-mingw \
+        --strip "$([ "$OS" = windows ] && echo /opt/llvm-mingw/bin/)llvm-strip" \
         $([ "$OS" = windows ] && echo --windows-toolchain /opt/llvm-mingw-win) \
         $([ "$OS" = linux ] && [ -d /opt/llvm-mingw-linux-x64 ] && echo --ship-toolchain /opt/llvm-mingw-linux-x64) \
         $([ "${BUNDLE_ARCHIVE:-0}" = 1 ] && echo --archive)
@@ -351,7 +353,7 @@ if [ "$BUNDLE" = 1 ]; then
 fi
 
 log "Stage 2: building ${GAMES[*]/#/reliberty-} ($PRESET)"
-cmake --build "$TARGET_BUILD" --target "${GAMES[@]/#/reliberty-}" -j "$JOBS" ${KEEP_GOING:+-- -k 0}
+cmake --build "$TARGET_BUILD" --target "${GAMES[@]/#/reliberty-}" reliberty-launcher -j "$JOBS" ${KEEP_GOING:+-- -k 0}
 
 # ---------------------------------------------------------------------------
 # Package: one binary per game (it contains code recompiled from your game: do not distribute it).
@@ -359,8 +361,15 @@ cmake --build "$TARGET_BUILD" --target "${GAMES[@]/#/reliberty-}" -j "$JOBS" ${K
 # ---------------------------------------------------------------------------
 DIST="$TARGET_BUILD/dist"
 mkdir -p "$DIST"
-# From builds before the binaries had their games' names.
+# The launcher (before the binaries had their games' names, this was GTA IV).
 rm -f "$DIST/reliberty" "$DIST/reliberty.exe"
+if [ "$OS" = windows ]; then
+    cp "$TARGET_BUILD/src/reliberty.exe" "$DIST/"
+    /opt/llvm-mingw/bin/llvm-strip --strip-debug "$DIST/reliberty.exe"
+else
+    cp "$TARGET_BUILD/src/reliberty" "$DIST/"
+    llvm-strip --strip-debug "$DIST/reliberty"
+fi
 [ ! -L "$DIST/gamefiles" ] || rm "$DIST/gamefiles"
 for id in "${GAMES[@]}"; do
     if [ "$OS" = windows ]; then

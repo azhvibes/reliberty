@@ -384,3 +384,33 @@ foreach(id IN LISTS RELIBERTY_GAMES)
         endif()
     endif()
 endforeach()
+
+# The launcher, reliberty[.exe]: takes what it shares with the games (PC settings, the configuration)
+# out of libreliberty.a, and no game code. An ordinary archive on purpose: a reference to something
+# only a game has does not link.
+add_executable(reliberty-launcher
+    "launcher/main.cpp"
+    "launcher/games.cpp"
+    "launcher/art.cpp"
+    "${RELIBERTY_THIRDPARTY_ROOT}/imgui/backends/imgui_impl_sdlrenderer3.cpp"
+)
+set_source_files_properties("${RELIBERTY_THIRDPARTY_ROOT}/imgui/backends/imgui_impl_sdlrenderer3.cpp" PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_DEFINITIONS "SDL_TRUE_renamed_true=true;SDL_FALSE_renamed_false=false") # written for an SDL3 preview
+set_target_properties(reliberty-launcher PROPERTIES OUTPUT_NAME reliberty)
+target_link_libraries(reliberty-launcher PRIVATE reliberty_shared)
+reliberty_engine_library(reliberty-launcher)
+target_include_directories(reliberty-launcher PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/shared" # <ppc/...>, for stdafx.h
+    "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/libmspack/libmspack/mspack")
+if (WIN32)
+    set_target_properties(reliberty-launcher PROPERTIES WIN32_EXECUTABLE TRUE)
+    # Bundles set it (container-build.sh); the same icon as reliberty-builder's.
+    set(RELIBERTY_BUILDER_ICON "" CACHE FILEPATH "The .ico for reliberty.exe (svg_to_ico)")
+    if (RELIBERTY_BUILDER_ICON)
+        enable_language(RC)
+        configure_file("${CMAKE_SOURCE_DIR}/tools/builder/gui/icon.rc.in" "${CMAKE_CURRENT_BINARY_DIR}/icon.rc" @ONLY)
+        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/icon.rc" PROPERTIES OBJECT_DEPENDS "${RELIBERTY_BUILDER_ICON}")
+        target_sources(reliberty-launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icon.rc")
+    endif()
+endif()

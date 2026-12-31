@@ -44,7 +44,7 @@ namespace Builder
             std::string output;                    // the executable's name
             std::map<std::string, std::string> files; // xenon_recomp, xenos_recomp, xex_tool, tool_libraries,
                                                        // recomp_config, switch_tables, context_template,
-                                                       // shader_common, ppc_config
+                                                       // shader_common, ppc_config, launcher
         };
 
         struct BuildError
@@ -109,7 +109,7 @@ namespace Builder
                     manifest.files[std::string(key.str())] = value.value_or(std::string());
             }
             for (const char* key : { "xenon_recomp", "xenos_recomp", "xex_tool", "tool_libraries", "recomp_config",
-                     "switch_tables", "context_template", "shader_common", "ppc_config" })
+                     "switch_tables", "context_template", "shader_common", "ppc_config", "launcher" })
             {
                 if (manifest.files[key].empty())
                     Fail(std::string("manifest.toml: files.") + key + " is missing");
@@ -362,6 +362,7 @@ namespace Builder
                     m_result.games.push_back(*m_game);
                 }
                 m_index = m_count - 1;
+                InstallLauncher();
                 if (!m_options.keepWork)
                 {
                     Report(Step::CleanUp, "Cleaning up");
@@ -613,6 +614,33 @@ namespace Builder
                 fs::rename(linked, m_output / name);
             }
 
+            void InstallLauncher()
+            {
+                Report(Step::InstallLauncher, "Installing the launcher");
+                const fs::path target = m_output / LauncherName(), partial = m_output / (LauncherName() + ".partial");
+                std::error_code ec;
+                // GTA IV from before the games had names of their own. Built again just now, or else kept
+                // under its new name, where the launcher finds it.
+                const fs::path game = m_output / ExecutableName("gta4-us");
+                if (fs::exists(target, ec) && !IsLauncher(target) && !fs::exists(game, ec))
+                {
+                    fs::rename(target, game, ec);
+                    if (!ec)
+                        m_result.notes.push_back("The older " + target.filename().string() + " is Grand Theft Auto IV: it is " + game.filename().string() +
+                            " now, and the launcher starts it. Build it again to update it.");
+                }
+                if (!ec)
+                    fs::copy_file(BundleFile("launcher"), partial, fs::copy_options::overwrite_existing, ec);
+                if (!ec)
+                    fs::rename(partial, target, ec);
+                if (ec)
+                {
+                    const std::string reason = ec.message();
+                    fs::remove(partial, ec);
+                    Fail("Could not write " + target.string() + " (" + reason + "). If reliberty is running, close it and build again: what is built is kept.");
+                }
+            }
+
             fs::path GameFilesFolder(const Game& game) const { return m_output / ("gamefiles-" + game.id); }
 
             // Whether `folder` holds the same default.xex as `gameFiles`.
@@ -802,6 +830,34 @@ namespace Builder
 #else
         return "reliberty-" + id;
 #endif
+    }
+
+    std::string LauncherName()
+    {
+#ifdef _WIN32
+        return "reliberty.exe";
+#else
+        return "reliberty";
+#endif
+    }
+
+    bool IsLauncher(const fs::path& executable)
+    {
+        // src/launcher/main.cpp has it. Put together here, for this program not to have it too.
+        const std::string marker = std::string("reliberty-launcher") + "-marker";
+        std::ifstream in(executable, std::ios::binary);
+        std::string block(1 << 20, '\0');
+        size_t kept = 0; // the end of the last block, for a marker across two
+        while (in)
+        {
+            in.read(block.data() + kept, std::streamsize(block.size() - kept));
+            const size_t size = kept + size_t(in.gcount());
+            if (std::string_view(block.data(), size).find(marker) != std::string_view::npos)
+                return true;
+            kept = std::min(size, marker.size() - 1);
+            block.replace(0, kept, block.substr(size - kept, kept));
+        }
+        return false;
     }
 
     unsigned DefaultJobs()

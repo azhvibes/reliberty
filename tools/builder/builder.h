@@ -5,7 +5,8 @@
 // derived from a game. The CLI (cli.cpp) and the GUI (gui/) drive Build().
 //
 // One output folder holds any of the supported games: reliberty-<id>[.exe] and gamefiles-<id> each,
-// where <id> is the game and its region ("gta4-us").
+// where <id> is the game and its region ("gta4-us"), and reliberty[.exe], the launcher that starts them.
+// It has no game code: the bundle brings it ready to run.
 
 #include <atomic>
 #include <cstddef>
@@ -47,6 +48,12 @@ namespace Builder
     // reliberty-<id>, with .exe on Windows.
     std::string ExecutableName(const std::string& id);
 
+    // reliberty, with .exe on Windows: the launcher (src/launcher/).
+    std::string LauncherName();
+
+    // Whether `executable` is a launcher. Before the games had names of their own, GTA IV was called reliberty.
+    bool IsLauncher(const std::filesystem::path& executable);
+
     // The steps of one game's build, in order (CleanUp and Done: once, after the last game). A step whose inputs have not changed since the last build
     // in the same output folder is skipped without a report.
     enum class Step
@@ -58,6 +65,7 @@ namespace Builder
         Compile,
         Link,
         PlaceGameFiles,
+        InstallLauncher, // once, after the last game
         CleanUp,
         Done,
     };

@@ -51,6 +51,7 @@ parser.add_argument("--dxc", required=True, help="XenosRecomp's dxc-bin director
 parser.add_argument("--src", required=True, help="the repository")
 parser.add_argument("--game", action="append", required=True, help="a game id (a folder of recomp/config); repeatable")
 parser.add_argument("--toolchain", help="the LLVM to ship (llvm-mingw's Linux-hosted one); the build used it")
+parser.add_argument("--strip", default="llvm-strip", help="llvm-strip for the target's executables")
 parser.add_argument("--ship-toolchain", help="the same LLVM release hosted on the bundle's machine, if the build's is not")
 parser.add_argument("--archive", action="store_true",
                     help="also pack the bundle for download next to --out: reliberty-builder-<os>-<arch>-<commit>.zip (Windows) or .tar.gz")
@@ -347,6 +348,9 @@ if windows:
 else:
     for name in ("libdxcompiler.so", "libdxil.so"):
         copy(os.path.join(dxc, "lib/x64", name), os.path.join("tools/lib", name))
+# The launcher, ready to run: no game code in it.
+copy(os.path.join(build, "src/reliberty" + exe), os.path.join("launcher", "reliberty" + exe))
+subprocess.run([args.strip, "--strip-debug", os.path.join(out, "launcher", "reliberty" + exe)], check=True)
 games = []
 for game in args.game:
     config = os.path.join(src, "recomp/config", game)
@@ -400,6 +404,7 @@ switch_tables = "recomp/{{game}}/switch_tables.toml"
 context_template = "recomp/ppc_context.h"
 shader_common = "recomp/shader_common.h"
 ppc_config = "recomp/{{game}}/ppc_config.h"
+launcher = "launcher/reliberty{exe}"
 """
 open(os.path.join(out, "manifest.toml"), "w").write(manifest)
 
