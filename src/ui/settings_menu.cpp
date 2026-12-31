@@ -542,6 +542,10 @@ namespace
         e.push_back(Of(Toggle("Skip intro", "Makes the game start faster.", Config::SkipIntro, "Plays the legal screen and logos", "Goes straight to the game")));
         if (g_host->InGame())
             e.back().setting.when = "the next time the game starts";
+        e.push_back(Heading("Controls"));
+        e.push_back(Of(Choice<EButtonPrompts>("Button prompts", "The buttons shown in the game\u2019s texts.", Config::ButtonPrompts,
+            { { EButtonPrompts::Auto, { "Automatic", "Keys after a key press, the controller\u2019s buttons after one of those. The mouse changes nothing" } },
+              { EButtonPrompts::Xbox, { "Xbox", "" } }, { EButtonPrompts::PlayStation, { "PlayStation", "" } }, { EButtonPrompts::Keyboard, { "Keyboard", "The keys set in the Keyboard tab" } } })));
         e.push_back(Heading("Menus"));
         e.push_back(Of(Choice<float>("Menu size", "The size of these menus. Larger helps on small handheld screens.", Config::MenuScale,
             { { 0.8f, { "80%", "" } }, { 0.9f, { "90%", "" } }, { 1.0f, { "100%", "" } }, { 1.1f, { "110%", "" } }, { 1.25f, { "125%", "" } }, { 1.5f, { "150%", "" } }, { 1.75f, { "175%", "" } } })));

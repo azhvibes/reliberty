@@ -29,6 +29,23 @@ namespace hid
         SwitchJCPair
     };
 
+    // Whose buttons the game's texts show (patches/gta4_button_prompts.cpp).
+    enum class EPromptDevice
+    {
+        Xbox,
+        PlayStation3,
+        PlayStation4,
+        PlayStation5,
+        Keyboard
+    };
+
+    // [Input] ButtonPrompts, or the device used last: a key bound in the game switches to the
+    // keyboard, a pad button or stick back to the pad. The mouse and the gyro switch nothing: they
+    // are used together with a pad (gyro as mouse). Without a pad it is the keyboard. Any thread.
+    EPromptDevice GetPromptDevice();
+    // The same for the pad alone, whether or not the keyboard was used last.
+    bool PadHasPlayStationButtons();
+
     extern EInputDevice g_inputDevice;
     extern EInputDevice g_inputDeviceController;
     extern EInputDeviceExplicit g_inputDeviceExplicit;

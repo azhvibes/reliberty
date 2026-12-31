@@ -85,6 +85,14 @@ enum class EShowLauncher : uint32_t
     Always
 };
 
+enum class EButtonPrompts : uint32_t
+{
+    Auto,
+    Xbox,
+    PlayStation,
+    Keyboard
+};
+
 static constexpr int32_t FPS_MIN = 15;
 static constexpr int32_t FPS_MAX = 60;
 

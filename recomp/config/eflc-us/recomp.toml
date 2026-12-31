@@ -149,6 +149,34 @@ name = "GTA4_InjectControls"
 address = 0x822CA790           # sub_822CA6B0: li r29,0
 registers = ["r31"]
 
+# Button prompts for PlayStation pads and the keyboard (patches/gta4_button_prompts.cpp): our pictures in
+# the game's texts. The advance where a token is measured and where it is drawn, then the quad.
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphAdvance"
+address = 0x82223848           # sub_822236C0: after lfs f0 (a blip's width)
+registers = ["r3", "f0"]
+
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphAdvance"
+address = 0x82224BC0           # sub_822249B8: after lfs f0 (a blip's width)
+registers = ["r30", "f0"]
+
+[[midasm_hook]]
+name = "GTA4_IsButtonGlyph"
+address = 0x822211FC           # sub_82221110: blt after cmpwi r28,1000 (a button, not a blip)
+registers = ["r28"]
+jump_address_on_true = 0x822212C8
+
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphSprite"
+address = 0x822212D8           # sub_82221110: bl sub_82293280 (set the sprite's texture)
+registers = ["r28", "r3"]
+
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphWidth"
+address = 0x8222130C           # sub_82221110: fmadds, the quad's right edge
+registers = ["r28", "f0"]
+
 # --episode and settings per episode (patches/eflc_episode.cpp). sub_82142260 runs the screens before
 # the game starts; r29 is its state: 3 the episode selection, 4 loads the newest save of the chosen
 # episode (0x82A93154), or starts a new game when there is none.

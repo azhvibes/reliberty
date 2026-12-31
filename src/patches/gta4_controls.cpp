@@ -172,6 +172,25 @@ namespace
     std::mutex g_bindingsMutex;
     std::atomic<uint32_t> g_bindingsVersion{ 1 };
 
+    std::array<std::atomic<bool>, SDL_SCANCODE_COUNT> g_boundKeys{}; // IsBoundKey
+
+    void UpdateBoundKeys(const Bindings& bindings)
+    {
+        std::array<bool, SDL_SCANCODE_COUNT> bound{};
+        const auto add = [&](const std::vector<Input>& inputs)
+        {
+            for (const Input& input : inputs)
+                if (input.type == Input::Type::Key && input.code >= 0 && input.code < int(bound.size()))
+                    bound[size_t(input.code)] = true;
+        };
+        for (const std::vector<Input>& inputs : bindings.actions)
+            add(inputs);
+        add(bindings.walk);
+        add(bindings.vehAim);
+        for (size_t i = 0; i < bound.size(); i++)
+            g_boundKeys[i].store(bound[i], std::memory_order_relaxed);
+    }
+
     const Bindings& GetBindings()
     {
         static Bindings s_bindings;
@@ -183,6 +202,7 @@ namespace
                 s_bindings.actions[i] = Parse(kActions[i].binding->Value);
             s_bindings.walk = Parse(Config::Key_Walk.Value);
             s_bindings.vehAim = Parse(Config::Key_VehAim.Value);
+            UpdateBoundKeys(s_bindings);
             s_version = version;
         }
         return s_bindings;
@@ -333,6 +353,36 @@ float GTA4Controls::MouseRadiansPerCount()
 {
     const float steps = std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f);
     return 0.002f * std::exp2((steps - 5.0f) / 2.5f);
+}
+
+bool GTA4Controls::IsPlayerDriving()
+{
+    return PlayerDriving();
+}
+
+std::string GTA4Controls::FirstInput(uint32_t action)
+{
+    std::lock_guard lock(g_bindingsMutex);
+    for (const Action& a : kActions)
+    {
+        if (a.index != action)
+            continue;
+        const std::string& binding = a.binding->Value;
+        for (size_t at = 0; at < binding.size();)
+        {
+            const size_t end = std::min(binding.find(',', at), binding.size());
+            const size_t first = binding.find_first_not_of(' ', at);
+            if (first < end)
+                return binding.substr(first, binding.find_last_not_of(' ', end - 1) + 1 - first);
+            at = end + 1;
+        }
+    }
+    return {};
+}
+
+bool GTA4Controls::IsBoundKey(int scancode)
+{
+    return scancode >= 0 && scancode < int(g_boundKeys.size()) && g_boundKeys[size_t(scancode)].load(std::memory_order_relaxed);
 }
 
 uint16_t GTA4Controls::PadButtons()

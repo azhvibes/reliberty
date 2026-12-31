@@ -287,6 +287,14 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EShowLauncher)
     { "Always",       EShowLauncher::Always }
 };
 
+CONFIG_DEFINE_ENUM_TEMPLATE(EButtonPrompts)
+{
+    { "Auto",        EButtonPrompts::Auto },
+    { "Xbox",        EButtonPrompts::Xbox },
+    { "PlayStation", EButtonPrompts::PlayStation },
+    { "Keyboard",    EButtonPrompts::Keyboard }
+};
+
 CONFIG_DEFINE_ENUM_TEMPLATE(ETripleBuffering)
 {
     { "Auto", ETripleBuffering::Auto },

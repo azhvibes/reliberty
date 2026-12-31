@@ -49,6 +49,9 @@ Known limits:
 - Keyboard and mouse: 1:1 mouse look and freely rebindable keys and buttons for every action.
 - Native gyro aiming for controllers with a gyro (DualSense, DualShock 4, Switch Pro, ...), with the
   stick for big turns; the sniper scope's mouse and gyro sensitivity follow the zoom.
+- Button prompts in the game's texts for the device in use: Xbox or PlayStation buttons, or the keys
+  and mouse buttons as you have bound them. They follow the last key or pad button pressed (mouse
+  movement does not count, so a gyro that acts as a mouse keeps the pad's), or can be fixed to one kind.
 
 **Launcher**
 

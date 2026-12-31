@@ -230,6 +230,13 @@ namespace
                 y = -py;
             }
         }
+        const auto playStation = [](SDL_Gamepad* pad)
+        {
+            const SDL_GamepadType type = SDL_GetGamepadType(pad);
+            return type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
+        };
+        MenuKit::SetPlayStationPad(Config::ButtonPrompts == EButtonPrompts::PlayStation ||
+            (Config::ButtonPrompts != EButtonPrompts::Xbox && !g_pads.empty() && std::all_of(g_pads.begin(), g_pads.end(), playStation)));
         MenuKit::SetPad(buttons, x, y);
     }
 

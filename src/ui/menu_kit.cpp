@@ -14,6 +14,7 @@ namespace
     std::mutex g_mutex;
     std::vector<Key> g_keys;
     std::atomic<bool> g_usingPad{ false };
+    std::atomic<bool> g_playStationPad{ false };
 
     // Pad (the thread that draws).
     uint16_t g_previous = 0;
@@ -128,6 +129,11 @@ void MenuKit::SetPad(uint16_t buttons, float x, float y)
 void MenuKit::SetUsingPad(bool pad)
 {
     g_usingPad = pad;
+}
+
+void MenuKit::SetPlayStationPad(bool playStation)
+{
+    g_playStationPad = playStation;
 }
 
 bool MenuKit::PadHeld()
@@ -319,6 +325,32 @@ float MenuKit::Canvas::Button(float x, float middle, std::string_view pad, std::
             Text(x + (w - textWidth) * 0.5f, middle, keyboard, 20.0f, Color(0xCFCFCF));
         }
         return w;
+    }
+    if (g_playStationPad)
+    {
+        if (pad.size() == 1) // A, B, X, Y
+        {
+            if (draw)
+            {
+                const ImVec2 c = At(x + kHeight * 0.5f, middle);
+                const float unit = kHeight * 0.5f * scale, r = unit * 0.5f, line = unit * 0.19f;
+                const auto point = [&](float px, float py) { return ImVec2(c.x + px * r, c.y + py * r); };
+                list->AddCircleFilled(c, unit, Color(0x2A2A2A));
+                if (pad == "A")
+                {
+                    list->AddLine(point(-0.85f, -0.85f), point(0.85f, 0.85f), Color(0x8AB4F5), line);
+                    list->AddLine(point(0.85f, -0.85f), point(-0.85f, 0.85f), Color(0x8AB4F5), line);
+                }
+                else if (pad == "B")
+                    list->AddCircle(c, r, Color(0xF4605C), 0, line);
+                else if (pad == "X")
+                    list->AddRect(point(-0.85f, -0.85f), point(0.85f, 0.85f), Color(0xEC94CC), 0.0f, 0, line);
+                else
+                    list->AddTriangle(point(0.0f, -1.1f), point(1.05f, 0.7f), point(-1.05f, 0.7f), Color(0x4FD3A8), line);
+            }
+            return kHeight;
+        }
+        pad = pad == "LB" ? "L1" : pad == "RB" ? "R1" : pad;
     }
     const bool directions = pad == "LR" || pad == "UD";
     const float textWidth = directions ? 30.0f : TextWidth(pad, 20.0f), w = std::max(kHeight, textWidth + 18.0f);

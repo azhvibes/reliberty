@@ -2558,3 +2558,31 @@ malformed and misplaced, most visible while driving, until the next switch.
   mode, back, close). In the test save the player can't switch weapons or take out the phone until
   he has moved once after the setup, on the pad as well. The pad's LB drive-by fires the same
   (550 -> 536).
+
+## Button prompts for PlayStation pads and the keyboard (2026-12-31)
+
+`src/patches/gta4_button_prompts.cpp`, pictures in `src/ui/button_glyphs.cpp`. GTA IV's addresses; EFLC's
+functions have the same instructions (`recomp/config/eflc-us/`).
+
+- **Tokens.** Texts name buttons as `~PAD_A~` or by action, `~INPUT_PICKUP~`. `sub_821DC1E8` (the text
+  after the first `~`) returns 256 + n for a button (n in the order of `[BUTTONS]` in
+  `common/data/fonts.dat`: arrows, d-pad, left stick, right stick, A 28 .. BACK 37, accept, cancel),
+  1000 + n for a radar blip, 296 and up for HUD colours, else the letter. `INPUT_*` goes through the name
+  table at `0x82A233A0` (86 entries of 44 bytes, in the order of the actions in `gta4_actions.inl`) and the
+  pad layout chosen in the game. `INPUT_PHONE_ACCEPT` / `_CANCEL` are not in the table: always A / B.
+- **Drawing.** Measured in `sub_821DD718`, drawn in `sub_821DE770` (advance) and `sub_821DBDC0` (quad), with the
+  text's state at `0x82A24268` (+12 / +16 scale, +20 colour, +32 the shadow pass, +44 the code: n + 1 for
+  a button, 1000 + n for a blip). Buttons use the sprites at `0x82B8E500` (pointers to the textures of
+  `buttons_360.xtd`, 64x64 DXT5, loaded by `sub_821DE390`) and the widths at `0x82B8E458` (`fonts.dat` / 512); every
+  quad is 0.06558 of the screen times the scale, whatever the texture's size. Blips are not drawn
+  in the shadow pass.
+- **Ours.** The parser returns 2000 + n, which the game takes for a blip (same advance as a button);
+  hooks widen the advance and the quad by the picture's aspect ratio and send it down the buttons'
+  path with our sprite. The textures are linear `k_8_8_8_8` in guest memory with headers copied from the
+  A button's, so the bridge draws them like any other. Texts are parsed again every frame: a change
+  of device or binding shows at once.
+- **Which device.** The last key that is bound to an action, or pad button or stick; not the mouse,
+  which a pad's gyro may be driving. Without a pad, the keyboard. `[Input] ButtonPrompts` fixes one.
+- **Looking at a text without playing to it** (dev builds): the live file `script_cmd` with
+  `PRINT_STRING_WITH_LITERAL_STRING_NOW "STRING" "Press ~INPUT_PICKUP~ ~PAD_A~" 60000 1`. Keep it short: a text of
+  about 150 characters crashes GTA IV, with its own prompts as well.
