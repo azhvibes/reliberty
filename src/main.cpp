@@ -25,6 +25,7 @@
 #include <os/process.h>
 #include <os/registry.h>
 #include <ui/game_window.h>
+#include <ui/settings_host.h>
 #include <preload_executable.h>
 #include <iostream>
 #include <app.h>
@@ -452,6 +453,14 @@ int main(int argc, char *argv[])
             else
                 LOGN_WARNING("No argument was specified for --gamefiles. Option will be ignored.");
         }
+        else if (strcmp(argv[i], "--episode") == 0)
+        {
+            // Episodes from Liberty City: starts this episode without the game's selection screen.
+            const std::string_view episode = (i + 1) < argc ? argv[++i] : "";
+            App::s_episode = episode == "tlad" || episode == "1" ? 1 : episode == "tbogt" || episode == "2" ? 2 : 0;
+            if (App::s_episode == 0)
+                LOGN_WARNING("--episode takes tlad (or 1) or tbogt (or 2). Option will be ignored.");
+        }
     }
 
     if (!useDefaultWorkingDirectory)
@@ -462,6 +471,7 @@ int main(int argc, char *argv[])
     }
 
     Config::Load();
+    SettingsHost::Init(App::s_episode);
     App::s_isSkipIntro = App::s_isSkipIntro || Config::SkipIntro;
 
     // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated

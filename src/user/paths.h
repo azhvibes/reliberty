@@ -16,15 +16,22 @@ const std::filesystem::path& GetConfigPath();
 // Saves and other user data: $XDG_DATA_HOME/reliberty (~/.local/share/reliberty).
 const std::filesystem::path& GetUserPath();
 
-// The player's game copy (the Xbox 360 disc contents: default.xex, *.rpf, common/, xbox360/).
-// The first of these with a default.xex: --gamefiles <dir>, $RELIBERTY_GAMEFILES, then next to the
-// executable and in $XDG_DATA_HOME/reliberty: gamefiles-<id> and gamefiles. A plain gamefiles (what
-// installs had before there was more than one game) counts only when it holds exactly this game.
-// Empty if none is found, or if --gamefiles or $RELIBERTY_GAMEFILES names another game's files.
+// A game copy (the Xbox 360 disc contents: default.xex, *.rpf, common/, xbox360/). The first of these
+// with a default.xex: `chosen` (--gamefiles <dir>), $RELIBERTY_GAMEFILES, then next to the executable
+// and in $XDG_DATA_HOME/reliberty: gamefiles-<id> and gamefiles. A plain gamefiles (what installs had
+// before there was more than one game) counts only when it holds exactly this game.
+struct GameFilesSearch
+{
+    std::filesystem::path found;    // empty if there is none, or if a folder named by the player holds another game
+    std::vector<std::string> notes; // folders passed over because of what is in them, and why
+};
+GameFilesSearch FindGameFiles(std::string_view id, uint32_t mediaId, uint32_t imageSize, const std::filesystem::path& chosen = {});
+std::vector<std::filesystem::path> GameFilesFolders(std::string_view id, const std::filesystem::path& chosen = {});
+
+// The files of the game this executable is (user/game_files.cpp).
 void SetGameFilesOverride(const std::filesystem::path& path);
 const std::filesystem::path& GetGameFilesPath();
 std::vector<std::filesystem::path> GetGameFilesSearchPaths();
-// Folders the search passed over because of what is in them, and why: one line each.
 const std::vector<std::string>& GetGameFilesNotes();
 
 inline std::filesystem::path GetSavePath(bool = false)

@@ -77,13 +77,18 @@ set(RELIBERTY_CXX_SOURCES
     "ui/game_window.cpp"
     "ui/cheats_menu.cpp"
     "ui/imgui_menu.cpp"
+    "ui/menu_kit.cpp"
+    "ui/settings_host.cpp"
     "ui/settings_menu.cpp"
+    "ui/settings_pictures.cpp"
 
     "user/config.cpp"
     "user/game_menu_settings.cpp"
     "user/persistent_storage_manager.cpp"
     "user/registry.cpp"
     "user/paths.cpp"
+    "user/game_files.cpp"
+    "user/played_game.cpp"
 
     "utils/bit_stream.cpp"
     "utils/ring_buffer.cpp"
@@ -112,6 +117,7 @@ set(RELIBERTY_GAME_SOURCES
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
     "patches/gta4_script_commands.cpp" # the game's script commands from the host (#51)
     "patches/gta4_cheats.cpp" # cheats menu actions (#53)
+    "patches/eflc_episode.cpp" # --episode, and settings per episode
 )
 
 set(RELIBERTY_THIRDPARTY_SOURCES
@@ -171,14 +177,35 @@ if (CMAKE_SYSTEM_NAME MATCHES "Linux")
     pkg_search_module(GIO REQUIRED gio-2.0)
 endif()
 
-# The ImGui menus' font (ui/imgui_menu.cpp): Roboto Medium from imgui's fonts, as a byte array.
-set(RELIBERTY_MENU_FONT "${RELIBERTY_THIRDPARTY_ROOT}/imgui/misc/fonts/Roboto-Medium.ttf")
-set(RELIBERTY_MENU_FONT_HEADER "${CMAKE_CURRENT_BINARY_DIR}/roboto_medium.h")
-if (NOT EXISTS "${RELIBERTY_MENU_FONT_HEADER}" OR "${RELIBERTY_MENU_FONT}" IS_NEWER_THAN "${RELIBERTY_MENU_FONT_HEADER}")
-    file(READ "${RELIBERTY_MENU_FONT}" font_hex HEX)
-    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," font_bytes "${font_hex}")
-    file(WRITE "${RELIBERTY_MENU_FONT_HEADER}" "#pragma once\n#include <cstdint>\ninline constexpr uint8_t g_robotoMedium[] = { ${font_bytes} };\n")
-endif()
+# The menus' fonts as byte arrays: Roboto Medium from imgui's fonts (ui/imgui_menu.cpp) and Liberation
+# Sans (ui/menu_kit.cpp).
+function(reliberty_embed_fonts header) # <variable> <file> ...
+    set(fonts ${ARGN})
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/${header}")
+    set(text "#pragma once\n#include <cstdint>\n")
+    set(newer FALSE)
+    while (fonts)
+        list(POP_FRONT fonts variable file)
+        if (NOT EXISTS "${output}" OR "${file}" IS_NEWER_THAN "${output}")
+            set(newer TRUE)
+        endif()
+        list(APPEND variables ${variable})
+        set(file_${variable} "${file}")
+    endwhile()
+    if (NOT newer)
+        return()
+    endif()
+    foreach(variable IN LISTS variables)
+        file(READ "${file_${variable}}" font_hex HEX)
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," font_bytes "${font_hex}")
+        string(APPEND text "inline constexpr uint8_t ${variable}[] = { ${font_bytes} };\n")
+    endforeach()
+    file(WRITE "${output}" "${text}")
+endfunction()
+reliberty_embed_fonts(roboto_medium.h g_robotoMedium "${RELIBERTY_THIRDPARTY_ROOT}/imgui/misc/fonts/Roboto-Medium.ttf")
+reliberty_embed_fonts(liberation_sans.h
+    g_liberationSansRegular "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/LiberationSans-Regular.ttf"
+    g_liberationSansBold "${CMAKE_CURRENT_SOURCE_DIR}/res/fonts/LiberationSans-Bold.ttf")
 
 # Host shaders (HLSL -> SPIR-V headers in the build directory).
 function(compile_shader FILE_PATH TARGET_NAME)
@@ -300,7 +327,7 @@ endfunction()
 # The supported games' names, for messages about the wrong game's files.
 set(RELIBERTY_KNOWN_GAMES "")
 foreach(id IN LISTS RELIBERTY_SUPPORTED_GAMES)
-    string(APPEND RELIBERTY_KNOWN_GAMES "    { \"${id}\", \"${RELIBERTY_${id}_title}\", ${RELIBERTY_${id}_media_id} },\n")
+    string(APPEND RELIBERTY_KNOWN_GAMES "    { \"${id}\", \"${RELIBERTY_${id}_title}\", ${RELIBERTY_${id}_media_id}, ${RELIBERTY_${id}_image_size} },\n")
 endforeach()
 configure_file("res/known_games.h.template" "${CMAKE_CURRENT_BINARY_DIR}/known_games.h" @ONLY)
 

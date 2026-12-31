@@ -1,6 +1,7 @@
 #include "imgui_menu.h"
 #include "cheats_menu.h"
 #include "game_window.h"
+#include "menu_kit.h"
 #include "settings_menu.h"
 #include <gpu/video.h>
 #include <hid/hid.h>
@@ -86,6 +87,13 @@ void ImGuiMenu::BeginFrame()
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     g_previousButtons = g_buttons;
     g_buttons = g_padButtons.load();
+    if (SettingsMenu::IsOpen())
+    {
+        MenuKit::SetPad(g_buttons, float(g_padLeftX.load()) / 32767.0f, float(g_padLeftY.load()) / 32767.0f);
+        io.ConfigFlags &= ~(ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad);
+    }
+    else if (g_buttons != 0)
+        MenuKit::SetUsingPad(true);
     const std::pair<ImGuiKey, uint16_t> keys[] = {
         { ImGuiKey_GamepadDpadUp, XAMINPUT_GAMEPAD_DPAD_UP }, { ImGuiKey_GamepadDpadDown, XAMINPUT_GAMEPAD_DPAD_DOWN },
         { ImGuiKey_GamepadDpadLeft, XAMINPUT_GAMEPAD_DPAD_LEFT }, { ImGuiKey_GamepadDpadRight, XAMINPUT_GAMEPAD_DPAD_RIGHT },

@@ -8,6 +8,7 @@
 // Header-only so the build's host tool (tools/hosttools/xex_tool.cpp) can use it as well.
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -59,13 +60,25 @@ namespace XexAesKey
             0x21, 0xC2, 0xC5, 0x75, 0xC4, 0x7B, 0xF1, 0x7E, 0xFA, 0x5E
         };
 
-        for (size_t offset = 0; offset + 32 <= size; offset += 4) // PowerPC data is word aligned
+        // A key is 32 random bytes, hardly any of them equal, which is true of little else in the image:
+        // those places first, which takes a tenth of the time, then the others.
+        const auto looksRandom = [](const uint8_t* data)
         {
-            if (Sha1Of32(image + offset) == kKeySha1)
+            uint64_t seen[4] = {};
+            for (int i = 0; i < 32; i++)
+                seen[data[i] >> 6] |= uint64_t(1) << (data[i] & 63);
+            return std::popcount(seen[0]) + std::popcount(seen[1]) + std::popcount(seen[2]) + std::popcount(seen[3]) >= 27;
+        };
+        for (const bool random : { true, false })
+        {
+            for (size_t offset = 0; offset + 32 <= size; offset += 4) // PowerPC data is word aligned
             {
-                std::array<uint8_t, 32> key;
-                std::copy(image + offset, image + offset + 32, key.begin());
-                return key;
+                if (looksRandom(image + offset) == random && Sha1Of32(image + offset) == kKeySha1)
+                {
+                    std::array<uint8_t, 32> key;
+                    std::copy(image + offset, image + offset + 32, key.begin());
+                    return key;
+                }
             }
         }
         return std::nullopt;

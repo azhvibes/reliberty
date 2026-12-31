@@ -1,9 +1,6 @@
 #include "config.h"
-#include <hid/hid.h>
 #include <os/logger.h>
-#include <ui/game_window.h>
 #include <user/paths.h>
-#include <app.h>
 
 std::vector<IConfigDef*> g_configDefinitions;
 
@@ -284,6 +281,12 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EAspectRatio)
     { "Stretch", EAspectRatio::Stretch }
 };
 
+CONFIG_DEFINE_ENUM_TEMPLATE(EShowLauncher)
+{
+    { "SeveralGames", EShowLauncher::SeveralGames },
+    { "Always",       EShowLauncher::Always }
+};
+
 CONFIG_DEFINE_ENUM_TEMPLATE(ETripleBuffering)
 {
     { "Auto", ETripleBuffering::Auto },
@@ -545,33 +548,34 @@ std::string ConfigDef<T, isHidden>::GetValueDescription(ELanguage language) cons
 }
 
 template<typename T, bool isHidden>
-std::string ConfigDef<T, isHidden>::GetDefinition(bool withSection) const
+std::string ConfigDef<T, isHidden>::GetDefinition(bool withSection, bool shared) const
 {
     std::string result;
 
     if (withSection)
         result += "[" + Section + "]\n";
 
-    result += Name + " = " + ToString();
+    result += Name + " = " + ToString(true, shared);
 
     return result;
 }
 
 template<typename T, bool isHidden>
-std::string ConfigDef<T, isHidden>::ToString(bool strWithQuotes) const
+std::string ConfigDef<T, isHidden>::ToString(bool strWithQuotes, bool shared) const
 {
+    const T& value = shared && m_isGameOnly ? m_sharedValue : Value;
     std::string result = "N/A";
 
     if constexpr (std::is_same_v<T, std::string>)
     {
-        result = fmt::format("{}", Value);
+        result = fmt::format("{}", value);
 
         if (strWithQuotes)
             result = fmt::format("\"{}\"", result);
     }
     else if constexpr (std::is_enum_v<T>)
     {
-        auto it = EnumTemplateReverse.find(Value);
+        auto it = EnumTemplateReverse.find(value);
 
         if (it != EnumTemplateReverse.end())
             result = fmt::format("{}", it->second);
@@ -581,7 +585,7 @@ std::string ConfigDef<T, isHidden>::ToString(bool strWithQuotes) const
     }
     else
     {
-        result = fmt::format("{}", Value);
+        result = fmt::format("{}", value);
     }
 
     return result;
@@ -675,55 +679,102 @@ bool ConfigDef<T, isHidden>::IsValueChanged()
     return m_storedValue != Value;
 }
 
+template<typename T, bool isHidden>
+bool ConfigDef<T, isHidden>::IsGameOnly() const
+{
+    return m_isGameOnly;
+}
+
+template<typename T, bool isHidden>
+void ConfigDef<T, isHidden>::SetGameOnly(bool gameOnly)
+{
+    if (gameOnly == m_isGameOnly)
+        return;
+    if (gameOnly)
+        m_sharedValue = Value;
+    else
+        Value = m_sharedValue;
+    m_isGameOnly = gameOnly;
+}
+
+template<typename T, bool isHidden>
+void ConfigDef<T, isHidden>::ReadGameValue(toml::v3::ex::parse_result& toml)
+{
+    const auto* section = toml[Section].as_table();
+    if (section == nullptr || !section->contains(Name))
+        return;
+
+    // What the file does not say properly stays shared.
+    if constexpr (std::is_enum_v<T>)
+    {
+        const auto it = EnumTemplate->find((*section)[Name].value_or(std::string()));
+        if (it == EnumTemplate->end())
+            return;
+        SetGameOnly(true);
+        Value = it->second;
+    }
+    else
+    {
+        const auto value = (*section)[Name].template value<T>();
+        if (!value)
+            return;
+        SetGameOnly(true);
+        Value = *value;
+    }
+}
+
 std::filesystem::path Config::GetConfigPath()
 {
     return ::GetConfigPath() / "config.toml";
 }
 
-void Config::CreateCallbacks()
+namespace
 {
-    Config::WindowSize.LockCallback = [](ConfigDef<int32_t>* def)
+    std::string g_configGame; // Config::GetGame
+
+    std::filesystem::path GameConfigPath()
     {
-        // Try matching the current window size with a known configuration.
-        if (def->Value < 0)
-            def->Value = GameWindow::FindNearestDisplayMode();
-    };
+        return ::GetConfigPath() / ("config-" + g_configGame + ".toml");
+    }
 
-    Config::WindowSize.ApplyCallback = [](ConfigDef<int32_t>* def)
+    // The renderer supports 1 (1280x720), 1.5 (1920x1080), 2 (2560x1440) and 3 (3840x2160).
+    void SnapResolutionScale()
     {
-        auto displayModes = GameWindow::GetDisplayModes();
-
-        // Use largest supported resolution if overflowed.
-        if (def->Value >= displayModes.size())
-            def->Value = displayModes.size() - 1;
-
-        auto& mode = displayModes[def->Value];
-        auto centre = SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetDisplayForWindow(GameWindow::s_pWindow));
-
-        GameWindow::SetDimensions(mode.w, mode.h, centre, centre);
-    };
-
-    Config::Monitor.Callback = [](ConfigDef<int32_t>* def)
-    {
-        GameWindow::SetDisplay(def->Value);
-    };
-
-    Config::Fullscreen.Callback = [](ConfigDef<bool>* def)
-    {
-        GameWindow::SetFullscreen(def->Value);
-        GameWindow::SetDisplay(Config::Monitor);
-    };
-
-    Config::ResolutionScale.Callback = [](ConfigDef<float>* def)
-    {
-        // The renderer supports 1 (1280x720), 1.5 (1920x1080), 2 (2560x1440) and 3 (3840x2160).
         static constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
         float best = 1.0f;
         for (float candidate : kScales)
-            if (std::fabs(candidate - def->Value) < std::fabs(best - def->Value))
+            if (std::fabs(candidate - Config::ResolutionScale.Value) < std::fabs(best - Config::ResolutionScale.Value))
                 best = candidate;
-        def->Value = best;
-    };
+        Config::ResolutionScale.Value = best;
+    }
+
+    void WriteConfig(const std::filesystem::path& path, const std::string& text)
+    {
+        std::ofstream out(path);
+        if (out.is_open())
+            out << text;
+        else
+            LOGFN_ERROR("Failed to write {}.", path.filename().string());
+    }
+
+    // The definitions `include` accepts, as config.toml has them.
+    template<typename F>
+    std::string Definitions(bool shared, F&& include)
+    {
+        std::string result;
+        std::string section;
+        for (auto def : g_configDefinitions)
+        {
+            if (def->IsHidden() || !include(def))
+                continue;
+            const bool newSection = section != def->GetSection();
+            if (!section.empty() && newSection)
+                result += '\n';
+            section = def->GetSection();
+            result += def->GetDefinition(newSection, shared) + '\n';
+        }
+        return result;
+    }
 }
 
 namespace
@@ -783,12 +834,6 @@ namespace
 
 void Config::Load()
 {
-    if (!s_isCallbacksCreated)
-    {
-        CreateCallbacks();
-        s_isCallbacksCreated = true;
-    }
-
     auto configPath = GetConfigPath();
 
     if (!std::filesystem::exists(configPath))
@@ -819,7 +864,41 @@ void Config::Load()
         LOGFN_ERROR("Failed to parse configuration: {}", err.what());
     }
 
+    SnapResolutionScale();
     MigrateBindings();
+}
+
+const std::string& Config::GetGame()
+{
+    return g_configGame;
+}
+
+void Config::SetGame(const std::string& key)
+{
+    for (auto def : g_configDefinitions)
+        def->SetGameOnly(false);
+    g_configGame = key;
+    if (key.empty())
+        return;
+
+    std::ifstream in(GameConfigPath());
+    if (!in.is_open())
+        return;
+    try
+    {
+        toml::parse_result toml = toml::parse(in);
+        for (auto def : g_configDefinitions)
+        {
+            def->ReadGameValue(toml);
+            if (def->IsGameOnly())
+                LOGF_UTILITY("only for {}: {}", key, def->GetDefinition());
+        }
+    }
+    catch (toml::parse_error& err)
+    {
+        LOGFN_ERROR("Failed to parse {}: {}", GameConfigPath().filename().string(), err.what());
+    }
+    SnapResolutionScale();
 }
 
 void Config::Save()
@@ -829,26 +908,7 @@ void Config::Save()
     std::error_code ec;
     std::filesystem::create_directories(::GetConfigPath(), ec);
 
-    std::string result;
-    std::string section;
-
-    for (auto def : g_configDefinitions)
-    {
-        if (def->IsHidden())
-            continue;
-
-        auto isFirstSection = section.empty();
-        auto isDefWithSection = section != def->GetSection();
-        auto tomlDef = def->GetDefinition(isDefWithSection);
-
-        section = def->GetSection();
-
-        // Don't output prefix space for first section.
-        if (!isFirstSection && isDefWithSection)
-            result += '\n';
-
-        result += tomlDef + '\n';
-    }
+    std::string result = Definitions(true, [](IConfigDef*) { return true; });
 
     // Keep the [Debug] table (debug switches, docs/debugging.md): it has no definitions, so it
     // was dropped on every save, which happens at startup.
@@ -870,15 +930,14 @@ void Config::Save()
     {
     }
 
-    std::ofstream out(GetConfigPath());
+    WriteConfig(GetConfigPath(), result);
 
-    if (out.is_open())
-    {
-        out << result;
-        out.close();
-    }
+    if (g_configGame.empty())
+        return;
+    // A game's own file only exists while it has settings of its own.
+    const std::string own = Definitions(false, [](IConfigDef* def) { return def->IsGameOnly(); });
+    if (!own.empty())
+        WriteConfig(GameConfigPath(), "# Settings of this game only; the others are in config.toml.\n\n" + own);
     else
-    {
-        LOGN_ERROR("Failed to write configuration.");
-    }
+        std::filesystem::remove(GameConfigPath(), ec);
 }

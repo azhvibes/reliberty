@@ -169,6 +169,7 @@ too.
 | `position` (touch) | write `position.txt`: `<x> <y> <z> <heading>` of the player (or the car), ready for `teleport` or a `test/locations.txt` line, and the time and weather as a comment (on foot also the follow camera's heading and pitch, as a bookmark keeps them) |
 | `cheat` (lines) | the cheats menu's actions, as the menu does them (dev builds; the menu itself needs no config here): `open [teleport\|misc\|weapons\|vehicles]`, `close`, `god on\|off`, `ammo max`, `ammo infinite on\|off`, `weapon <name or id>` (`weapon Assault rifle`, `weapon 14`), `car <model> [drive]`, `indestructible on\|off`, `wanted <0-6>`, `wanted lock on\|off`, `wanted never on\|off`, `time <hh> <mm> [freeze]` / `time release`, `weather <name>` / `weather release`, `bookmark save [view]`, `bookmark load <name>`, `bookmark delete <name>`, `camera <heading> <pitch>` (the follow camera's angles in radians), `settings [graphics\|keymap\|mouse\|extras]` / `settings close` (the PC settings window alone, without the pause menu), `settings press <key>` (assigns a key name such as `Space` or `Mouse1` to the keymap slot waiting for one, as if pressed). Results go to the log (`[Cheats]`). The menu shows in `test/desktop/screen.sh` shots, not in `shot.sh` ones (those are the game's frame) |
 | `dump_mem` (`<gpu address hex> <size hex>` lines) | write guest memory to `mem_<address>.bin` |
+| `launcher` (lines) | input for the launcher (`docs/launcher.md`), one a frame: a menu key (`up`, `down`, `left`, `right`, `accept`, `back`, `default`, `scope`, `prev`, `next`), in PC settings also the key or button to assign (`F`, `Mouse2`), `pad <buttons in hex>`, `move <x> <y>` or `click <x> <y>` |
 | `ps_const` (`<ps name substring> c<reg>.<xyzw>=<value>` lines) | override pixel shader constants of matching draws (A/B tests) |
 
 The test scripts in `test/` drive these over ssh on a device, so captures never need button
@@ -178,8 +179,8 @@ presses (which change the game's camera).
 and the scaling to the window don't show in it.
 
 The pause menu can be driven by an input replay too (`test/replays/menu-graphics.txt` opens Pause >
-Game > PC settings, the ImGui settings window, switches to Keymap with RB, clears the third row's
-first key with X and leaves with B; it needs the save in `test/profile`). Dev builds log `menu screen
+Game > PC settings, switches to Keyboard with RB, clears the first key
+of Jump and leaves; it needs the save in `test/profile`). Dev builds log `menu screen
 <a> -> <b>` on each screen change (Map 3, Display 8, Game 0, PC settings 1, outside the menu 9) and
 `PC settings opened` / `closed`. Every screenshot stalls the game for a
 moment, so short replay presses can be missed while screenshots are taken.

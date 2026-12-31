@@ -149,3 +149,16 @@ name = "GTA4_InjectControls"
 address = 0x822CA790           # sub_822CA6B0: li r29,0
 registers = ["r31"]
 
+# --episode and settings per episode (patches/eflc_episode.cpp). sub_82142260 runs the screens before
+# the game starts; r29 is its state: 3 the episode selection, 4 loads the newest save of the chosen
+# episode (0x82A93154), or starts a new game when there is none.
+[[midasm_hook]]
+name = "EFLC_SelectEpisode"
+address = 0x82142390           # state 3
+registers = ["r29"]
+jump_address_on_true = 0x821422D0 # the state machine's loop
+
+[[midasm_hook]]
+name = "EFLC_EpisodeStarts"
+address = 0x82141F50           # sub_82141F50 entry: starts episode r3, for a new game or a save
+registers = ["r3"]
