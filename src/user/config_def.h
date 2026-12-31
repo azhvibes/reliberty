@@ -12,6 +12,9 @@ CONFIG_DEFINE_ENUM("Launcher", EShowLauncher, ShowLauncher, EShowLauncher::Sever
 CONFIG_DEFINE("Launcher", std::string, LastPlayed, "", false);
 
 CONFIG_DEFINE_LOCALISED("Input", bool, AllowBackgroundInput, false, false);
+// ButtonPrompts: the buttons in the game's texts (patches/gta4_button_prompts.cpp). Auto: those of the
+// device used last; the mouse alone does not count, as it may be a pad's gyro.
+CONFIG_DEFINE_ENUM("Input", EButtonPrompts, ButtonPrompts, EButtonPrompts::Auto, false);
 
 // Keyboard and mouse (patches/gta4_controls.cpp): mouse look turns the camera 1:1 (sensitivity 0..10,
 // 5 = 0.002 rad per count, each 2.5 steps doubles it); the keys and buttons drive the game's actions

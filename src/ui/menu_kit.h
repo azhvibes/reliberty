@@ -23,6 +23,8 @@ namespace MenuKit
     void SetPad(uint16_t buttons, float x, float y);
     // Which hints the menus show, for input while none is open.
     void SetUsingPad(bool pad);
+    // The pad has PlayStation buttons: Button draws those.
+    void SetPlayStationPad(bool playStation);
     bool PadHeld(); // a direction is held, so frames are needed for its repeats
     void Push(Key key);
     // A key by its name ("up", "accept", ...), for tests.

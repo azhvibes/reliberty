@@ -10,6 +10,8 @@
 #include <patches/gta4_controls.h>
 #include <hid/gyro.h>
 #include <kernel/memory.h>
+#include <debugging/debug_options.h>
+#include <thread>
 
 #define TRANSLATE_INPUT(S, X) SDL_GetGamepadButton(controller, S) << FirstBitLow(X)
 #define VIBRATION_TIMEOUT_MS 5000
@@ -210,6 +212,45 @@ static void SetControllerInputDevice(Controller* controller)
     }
 }
 
+// GetPromptDevice: the pad in use, or none (Keyboard), and whether a key was used after it.
+static std::atomic<hid::EPromptDevice> g_padPrompts{ hid::EPromptDevice::Keyboard };
+static std::atomic<bool> g_keyboardUsed{ false };
+
+static hid::EPromptDevice PromptDeviceOf(const Controller& controller)
+{
+    switch (controller.GetControllerType())
+    {
+    case SDL_GAMEPAD_TYPE_PS3: return hid::EPromptDevice::PlayStation3;
+    case SDL_GAMEPAD_TYPE_PS4: return hid::EPromptDevice::PlayStation4;
+    case SDL_GAMEPAD_TYPE_PS5: return hid::EPromptDevice::PlayStation5;
+    default: return hid::EPromptDevice::Xbox;
+    }
+}
+
+hid::EPromptDevice hid::GetPromptDevice()
+{
+    const EPromptDevice pad = g_padPrompts.load(std::memory_order_relaxed);
+    switch (Config::ButtonPrompts)
+    {
+    case EButtonPrompts::Xbox: return EPromptDevice::Xbox;
+    case EButtonPrompts::PlayStation: return pad == EPromptDevice::PlayStation3 || pad == EPromptDevice::PlayStation4 ? pad : EPromptDevice::PlayStation5;
+    case EButtonPrompts::Keyboard: return EPromptDevice::Keyboard;
+    default: return g_keyboardUsed.load(std::memory_order_relaxed) ? EPromptDevice::Keyboard : pad;
+    }
+}
+
+bool hid::IsKeyboardInUse()
+{
+    return g_keyboardUsed.load(std::memory_order_relaxed) || g_padPrompts.load(std::memory_order_relaxed) == EPromptDevice::Keyboard;
+}
+
+bool hid::PadHasPlayStationButtons()
+{
+    const EPromptDevice pad = g_padPrompts.load(std::memory_order_relaxed);
+    return Config::ButtonPrompts == EButtonPrompts::PlayStation || (Config::ButtonPrompts != EButtonPrompts::Xbox &&
+        (pad == EPromptDevice::PlayStation3 || pad == EPromptDevice::PlayStation4 || pad == EPromptDevice::PlayStation5));
+}
+
 static void SetControllerLED(Controller& controller)
 {
     controller.SetLED(0, 37, 184);
@@ -262,6 +303,7 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
                 {
                     SDL_HideCursor();
                     SetControllerInputDevice(controller);
+                    g_keyboardUsed = false;
                 }
 
                 controller->PollAxis();
@@ -270,6 +312,8 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
             {
                 SDL_HideCursor();
                 SetControllerInputDevice(controller);
+                if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+                    g_keyboardUsed = false;
 
                 controller->Poll();
             }
@@ -280,6 +324,8 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             hid::g_inputDevice = hid::EInputDevice::Keyboard;
+            if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat && GTA4Controls::IsBoundKey(event->key.scancode))
+                g_keyboardUsed = true;
             break;
 
         case SDL_EVENT_MOUSE_MOTION:
@@ -339,6 +385,45 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
     return true;
 }
 
+// Testing aid (dev builds): PAD_SIM=<ps3|ps4|ps5|xbox>[,<s>...] connects a pad that does nothing but
+// push its right stick a little (within the game's dead zone) at those seconds after the start.
+static void StartPadSimulation()
+{
+    if constexpr (!Debug::kEnabled)
+        return;
+    const char* value = Debug::Get("PAD_SIM");
+    if (value == nullptr)
+        return;
+    const std::string_view type(value, strcspn(value, ","));
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = type == "xbox" ? 0x045E : 0x054C;
+    desc.product_id = type == "ps3" ? 0x0268 : type == "ps4" ? 0x09CC : type == "ps5" ? 0x0CE6 : 0x028E;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "Simulated pad";
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    LOGF_UTILITY("Simulated pad: {} {}", type, id != 0 ? "connected" : SDL_GetError());
+    std::vector<float> times;
+    for (const char* at = strchr(value, ','); at != nullptr; at = strchr(at + 1, ','))
+        times.push_back(float(atof(at + 1)));
+    if (id == 0 || times.empty())
+        return;
+    std::thread([id, times, start = std::chrono::steady_clock::now()]
+    {
+        SDL_Joystick* joystick = SDL_OpenJoystick(id);
+        for (const float time : times)
+        {
+            std::this_thread::sleep_until(start + std::chrono::milliseconds(int64_t(time * 1000.0f)));
+            LOGF_UTILITY("Simulated pad: stick at {} s", time);
+            SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 9000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 0);
+        }
+    }).detach();
+}
+
 void hid::Init()
 {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -362,6 +447,7 @@ void hid::Init()
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 
     hid::gyro::StartSimulation();
+    StartPadSimulation();
 
     // Load controller mappings from SDL_GameControllerDB
     if (int mappings = SDL_AddGamepadMappingsFromFile("gamecontrollerdb.txt"); mappings > 0) {
@@ -400,6 +486,7 @@ static Controller* RefreshActiveController()
         g_activeController->Poll();
         g_activeController->PollAxis();
     }
+    g_padPrompts = g_activeController ? PromptDeviceOf(*g_activeController) : hid::EPromptDevice::Keyboard;
 
     return g_activeController;
 }

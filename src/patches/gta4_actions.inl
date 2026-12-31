@@ -11,9 +11,10 @@
 //            WheelUp, WheelDown; "" for none
 //
 // Menu X / Y / tabs / triggers (79-84) only act while the pause menu is open, since their keys
-// also play; the other menu actions (arrows, accept, cancel) also drive the phone and prompts, which
+// also play, and for the mission scripts (the TV's volume); the other menu actions (arrows, accept, cancel) also drive the phone and prompts, which
 // the mission scripts run on the pad's buttons: they also press the d-pad, A and B for the scripts
-// (IS_BUTTON_PRESSED, gta4_controls.cpp).
+// (IS_BUTTON_PRESSED, gta4_controls.cpp). The scripts' other buttons and sticks follow the keys of
+// the actions they have on the pad (kScriptButtons there), e.g. X: Jump, headlights in a vehicle.
 //
 // The defaults follow the PC game where it has the action; the others use the key of the on-foot
 // action that shares their pad button (B: reload / melee, Y: enter / melee, X: jump / kick, ...).

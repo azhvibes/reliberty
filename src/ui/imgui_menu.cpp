@@ -89,6 +89,7 @@ void ImGuiMenu::BeginFrame()
     g_buttons = g_padButtons.load();
     if (SettingsMenu::IsOpen())
     {
+        MenuKit::SetPlayStationPad(hid::PadHasPlayStationButtons());
         MenuKit::SetPad(g_buttons, float(g_padLeftX.load()) / 32767.0f, float(g_padLeftY.load()) / 32767.0f);
         io.ConfigFlags &= ~(ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad);
     }

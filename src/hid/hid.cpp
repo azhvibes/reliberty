@@ -68,17 +68,25 @@ namespace
     };
 
     DeltaAccumulator g_look;
+    DeltaAccumulator g_scriptLook;
     DeltaAccumulator g_gyro;
 }
 
 void hid::AddLookDelta(float yaw, float pitch)
 {
     g_look.Add(yaw, pitch);
+    g_scriptLook.Add(yaw, pitch);
 }
 
 bool hid::TakeLookDelta(float& yaw, float& pitch)
 {
     return g_look.Take(yaw, pitch);
+}
+
+bool hid::TakeScriptLookDelta(float& yaw, float& pitch)
+{
+    const bool moved = g_scriptLook.Take(yaw, pitch);
+    return moved && IsKeyboardInUse();
 }
 
 void hid::AddGyroDelta(float yaw, float pitch)

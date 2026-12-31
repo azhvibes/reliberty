@@ -149,3 +149,31 @@ name = "GTA4_InjectControls"
 address = 0x821EEB20           # sub_821EEA40: li r29,0
 registers = ["r31"]
 
+# Button prompts for PlayStation pads and the keyboard (patches/gta4_button_prompts.cpp): our pictures in
+# the game's texts. The advance where a token is measured and where it is drawn, then the quad.
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphAdvance"
+address = 0x821DD8A0           # sub_821DD718: after lfs f0 (a blip's width)
+registers = ["r3", "f0"]
+
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphAdvance"
+address = 0x821DE968           # sub_821DE770: after lfs f0 (a blip's width)
+registers = ["r30", "f0"]
+
+[[midasm_hook]]
+name = "GTA4_IsButtonGlyph"
+address = 0x821DBEAC           # sub_821DBDC0: blt after cmpwi r28,1000 (a button, not a blip)
+registers = ["r28"]
+jump_address_on_true = 0x821DBF78
+
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphSprite"
+address = 0x821DBF88           # sub_821DBDC0: bl sub_821EB700 (set the sprite's texture)
+registers = ["r28", "r3"]
+
+[[midasm_hook]]
+name = "GTA4_ButtonGlyphWidth"
+address = 0x821DBFBC           # sub_821DBDC0: fmadds, the quad's right edge
+registers = ["r28", "f0"]
+
