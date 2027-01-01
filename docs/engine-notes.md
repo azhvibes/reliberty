@@ -2295,14 +2295,15 @@ pipeline state, so the recorded list does not cover a first launch or a material
 drawn. `vkCreateShaderModule` does not compile anything. The compile is pipeline creation, and
 plume was passing a null pipeline cache.
 
-On NVIDIA, when the device advertises `graphicsPipelineLibraryFastLinking` together with dynamic
-rendering and extended dynamic state, every shader in the cache is compiled before the guest
+On NVIDIA, and on Windows with any GPU (since 2027-01-02, see "On every GPU in Windows" below),
+when the device advertises `graphicsPipelineLibraryFastLinking` together with dynamic rendering and
+extended dynamic state, every shader in the cache is compiled before the guest
 starts. A shader becomes one pre-rasterization or fragment library per spec-constant value the
 game's draws use with it: alpha test on or off, times render target 0 plain, 7e3 float, or 7e3
 float with blending. Vertex shaders are compiled with and without depth clamp, pixel shaders at
 sample count 1, the only one the host surfaces have. The window shows the count while that runs, then links whatever
-`pipelines.bin` already has, and only then starts the guest. RADV, AMD's Windows driver and Adreno
-keep the background replay from the section above and do not wait.
+`pipelines.bin` already has, and only then starts the guest. RADV and Adreno, and Windows drivers
+without fast linking, keep the background replay from the section above and do not wait.
 
 A library is not tied to blend, vertex format or stencil. Those are separate libraries, created
 when a draw needs them, and the link is the remaining cost. Depth test, depth write, depth
@@ -2359,6 +2360,39 @@ It is not driver-specific: `RELIBERTY_FORCE_SHADER_PRECOMPILE=1` shows it on RAD
 path with a picture of a sunny street against a run without the switch, not only for crashes.
 `framedump.request` with `after shadowsmartblit/10` reads the map back: 65.5% of the texels have a
 caster at the end of `walk-out2` on both paths, 0% before the fix.
+
+### On every GPU in Windows (2027-01-02)
+
+AMD's Windows driver also compiles slowly at the first draw, so the path is no longer limited to
+NVIDIA there. Measured on an RX 9060 XT and Ryzen 7 5700X (8 compile threads), GTA IV, 4K,
+`walk-out2`, one run each, in this order, with the driver's own cache (`VkCache`) and the user folder
+empty before each cold run:
+
+| | normal, cold | normal, second start | libraries, cold | libraries, second start |
+|---|---|---|---|---|
+| compile before the guest | - | - | 12.9 s | 0.12 s |
+| first 300 frames shown after | 7.4 s | 7.1 s | 20.7 s | 7.6 s |
+| pipeline creation on the render thread | 6923 ms | 304 ms | 50 ms | 17 ms |
+| longest single pipeline | 577 ms | 71 ms | 6.0 ms | 10.5 ms |
+| GPU frame time, scene held still (median of 6) | 13.69 ms | 13.72 ms | 13.72 ms | 13.68 ms |
+| private memory | 5768 MB | 5737 MB | 6264 MB | 6087 MB |
+| `pipeline_cache.bin` | - | 2.0 MB | 19.1 MB | 19.1 MB |
+
+- The wait comes once, and again after the driver's cache is lost (a driver update). Fewer cores wait
+  longer.
+- The second normal start still compiled 12 pipelines at the draw, because traffic and pedestrians
+  differ from run to run. The recorded list only covers what was drawn before.
+- All four runs hold 60 fps. The equal GPU times do not prove that linked pipelines are free: with
+  vsync the GPU has time to spare and may lower its clock.
+- The libraries cost 350-500 MB of private memory.
+- The sun shadows are there in all four runs (this needs the stencil fix above).
+- The one frame of 584-595 ms in three of the runs is the `time_scale` and profiling at the end of
+  the test, not a compile.
+
+Linux keeps the NVIDIA condition: RADV needs about 110 ms in all for the same walk, 4 ms at most for
+one pipeline. Episodes from Liberty City has 5927 libraries. With `FORCE_SHADER_PRECOMPILE` on Linux
+the opening of The Lost and Damned looks the same as without it (a night scene, so no sun shadows).
+Not tested: Intel in Windows, the episodes in Windows.
 
 ## Minimap line at 1080p (2026-12-07, issue #5)
 

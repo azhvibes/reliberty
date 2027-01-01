@@ -6542,7 +6542,14 @@ static bool WantShaderLibraries()
         return false;
     if (Debug::Get("FORCE_SHADER_PRECOMPILE") != nullptr)
         return true;
+#ifdef _WIN32
+    // Every Windows driver measured so far is slow to compile at the first draw: 6.9 s in all on AMD
+    // for the first walk outside, against 13 s here once and 0.1 s at later starts.
+    return true;
+#else
+    // RADV compiles quickly enough at the draw.
     return g_device->getDescription().vendor == RenderDeviceVendor::NVIDIA;
+#endif
 }
 
 static bool WantBlockingRecordedCompile()
