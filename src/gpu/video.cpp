@@ -5092,7 +5092,8 @@ static void SanitizePipelineState(PipelineState& pipelineState)
 
 namespace XenosBridge { static void DecodeBlendControl(uint32_t blend, RenderBlendDesc& desc); }
 
-static std::unique_ptr<RenderPipeline> LinkShaderLibraries(const RenderGraphicsPipelineDesc& desc);
+static uint32_t SpecConstantBits(const GuestShader* shader);
+static std::unique_ptr<RenderPipeline> LinkShaderLibraries(const RenderGraphicsPipelineDesc& desc, uint32_t vsSpecBits, uint32_t psSpecBits);
 
 static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineState& pipelineState)
 {
@@ -5194,7 +5195,7 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
 
     std::unique_ptr<RenderPipeline> pipeline;
     if (g_useShaderLibraries)
-        pipeline = LinkShaderLibraries(desc);
+        pipeline = LinkShaderLibraries(desc, SpecConstantBits(pipelineState.vertexShader), SpecConstantBits(pipelineState.pixelShader));
     if (pipeline == nullptr)
         pipeline = g_device->createGraphicsPipeline(desc);
 
@@ -6605,6 +6606,17 @@ static void PresentCompileProgress(const char* label, uint32_t done, uint32_t to
     SDL_PumpEvents();
     if (g_swapChain == nullptr || g_backBuffer == nullptr)
         return;
+
+    // The frame's own list is open since CreateHostDevice, with the barriers of the null textures in
+    // it, and the game's first frame goes on recording there. This screen must not touch it: recording
+    // into a list that was submitted crashed NVIDIA's driver (issue #27; RADV let it pass). The blit
+    // list stands in for it until the return, for WaitForGPU in a swap chain resize too.
+    struct ProgressList
+    {
+        ProgressList() { std::swap(g_commandLists[0], g_presentCommandLists[0]); }
+        ~ProgressList() { std::swap(g_commandLists[0], g_presentCommandLists[0]); }
+    } progressList;
+
     if (Video::s_viewportWidth == 0)
         Video::ComputeViewportDimensions();
     if (g_commandListStates[0])
@@ -6775,6 +6787,8 @@ static ShaderLibraryKey FragmentOutputKey(const RenderGraphicsPipelineDesc& desc
     std::vector<uint32_t> words;
     words.push_back(desc.renderTargetCount);
     words.push_back(uint32_t(desc.depthTargetFormat));
+    words.push_back(uint32_t(desc.multisampling.sampleCount));
+    words.push_back(desc.alphaToCoverageEnabled ? 1u : 0u);
     for (uint32_t i = 0; i < desc.renderTargetCount; i++)
     {
         const auto& blend = desc.renderTargetBlend[i];
@@ -6792,18 +6806,28 @@ static ShaderLibraryKey FragmentOutputKey(const RenderGraphicsPipelineDesc& desc
     return MakeLibraryKey(reinterpret_cast<void*>(hash), 0, 0, 0x20u);
 }
 
-static std::unique_ptr<RenderPipeline> LinkShaderLibraries(const RenderGraphicsPipelineDesc& desc)
+// The spec constants a shader reads. Its cache entry's mask also carries traits (SHADER_TRAIT_*),
+// which are facts about the shader and never set as spec constants.
+static uint32_t SpecConstantBits(const GuestShader* shader)
+{
+    return shader != nullptr && shader->shaderCacheEntry != nullptr ? shader->shaderCacheEntry->specConstantsMask & ~SHADER_TRAIT_MASK : 0;
+}
+
+static std::unique_ptr<RenderPipeline> LinkShaderLibraries(const RenderGraphicsPipelineDesc& desc, uint32_t vsSpecBits, uint32_t psSpecBits)
 {
     const uint32_t specConstants = desc.specConstantsCount > 0 && desc.specConstants != nullptr ? desc.specConstants[0].value : 0;
     const bool depthClamp = !desc.depthClipEnabled;
     const uint32_t sampleCount = desc.multisampling.sampleCount != 0 ? desc.multisampling.sampleCount : uint32_t(RenderSampleCount::COUNT_1);
-    const uint32_t psSpec = desc.pixelShader != nullptr ? specConstants : 0;
+    // Each stage is keyed by the bits it reads: with the pixel shader's bits in the vertex shader's
+    // key, the vertex library compiled up front was not found and compiled again at the draw.
+    const uint32_t vsSpec = specConstants & vsSpecBits;
+    const uint32_t psSpec = specConstants & psSpecBits;
 
     RenderPipeline* vertexInput = GetShaderLibrary(VertexInputKey(desc), [&] {
         return g_device->createGraphicsPipelineLibrary(desc, RenderGraphicsLibraryFlag::VERTEX_INPUT);
     });
-    RenderPipeline* preRaster = GetShaderLibrary(MakeLibraryKey(desc.vertexShader, specConstants, 1, depthClamp ? 1u : 0u), [&] {
-        return MakeStageLibrary(desc.vertexShader, specConstants, 1, depthClamp, false, RenderGraphicsLibraryFlag::PRE_RASTERIZATION);
+    RenderPipeline* preRaster = GetShaderLibrary(MakeLibraryKey(desc.vertexShader, vsSpec, 1, depthClamp ? 1u : 0u), [&] {
+        return MakeStageLibrary(desc.vertexShader, vsSpec, 1, depthClamp, false, RenderGraphicsLibraryFlag::PRE_RASTERIZATION);
     });
     RenderPipeline* fragment = GetShaderLibrary(MakeLibraryKey(desc.pixelShader, psSpec, sampleCount, desc.alphaToCoverageEnabled ? 2u : 0u), [&] {
         return MakeStageLibrary(desc.pixelShader, psSpec, sampleCount, false, desc.alphaToCoverageEnabled, RenderGraphicsLibraryFlag::FRAGMENT_SHADER);
@@ -6838,38 +6862,27 @@ static int SpirvExecutionModel(const uint8_t* code, size_t size)
     return -1;
 }
 
-static void SpecConstantVariants(uint32_t mask, std::vector<uint32_t>& out)
+// The spec constant values the game's draws use with a shader that reads these bits: alpha test on or
+// off, and render target 0 in the 7e3 float format without or with blending (never both bits).
+// Recorded sessions have no others; the float bits of targets 1-3 would multiply the count by up to
+// 64, and a draw that does need one compiles it then.
+static void SpecConstantVariants(uint32_t bits, std::vector<uint32_t>& out)
 {
     out.clear();
-    uint32_t bits[8];
-    uint32_t count = 0;
-    for (uint32_t bit = 0; bit < 32 && count < std::size(bits); bit++)
+    for (uint32_t alpha : { 0u, uint32_t(SPEC_CONSTANT_ALPHA_TEST) })
     {
-        if (mask & (1u << bit))
-            bits[count++] = 1u << bit;
-    }
-    const uint32_t combinations = 1u << count;
-    for (uint32_t i = 0; i < combinations; i++)
-    {
-        uint32_t value = 0;
-        for (uint32_t bit = 0; bit < count; bit++)
+        for (uint32_t target : { 0u, uint32_t(SPEC_CONSTANT_UNSIGNED_FLOAT_RT0), uint32_t(SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0) })
         {
-            if (i & (1u << bit))
-                value |= bits[bit];
+            if (((alpha | target) & ~bits) == 0)
+                out.push_back(alpha | target);
         }
-        if ((value & SPEC_CONSTANT_ALPHA_TEST) != 0 && (value & SPEC_CONSTANT_ALPHA_TO_COVERAGE) != 0)
-            continue;
-        out.push_back(value);
     }
-    if (out.empty())
-        out.push_back(0);
 }
 
 struct ShaderLibraryJob
 {
     const RenderShader* shader = nullptr;
     uint32_t specConstants = 0;
-    uint32_t sampleCount = 1;
     bool depthClamp = false;
     bool fragment = false;
 };
@@ -6905,26 +6918,22 @@ static void CompileShaderLibraries()
             skipped++;
             continue;
         }
-        SpecConstantVariants(entry->specConstantsMask, variants);
+        SpecConstantVariants(SpecConstantBits(guest), variants);
         if (fragment)
         {
             for (uint32_t spec : variants)
-            {
-                for (uint32_t samples : { uint32_t(RenderSampleCount::COUNT_1), uint32_t(RenderSampleCount::COUNT_2), uint32_t(RenderSampleCount::COUNT_4) })
-                    jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, samples, false, true });
-            }
+                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, false, true });
         }
         else
         {
             for (uint32_t spec : variants)
             {
-                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, 1, false, false });
-                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, 1, true, false });
+                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, false, false });
+                jobs.push_back(ShaderLibraryJob{ guest->shader.get(), spec, true, false });
             }
         }
     }
-    for (uint32_t samples : { uint32_t(RenderSampleCount::COUNT_1), uint32_t(RenderSampleCount::COUNT_2), uint32_t(RenderSampleCount::COUNT_4) })
-        jobs.push_back(ShaderLibraryJob{ nullptr, 0, samples, false, true });
+    jobs.push_back(ShaderLibraryJob{ nullptr, 0, false, true });
 
     const uint32_t total = uint32_t(jobs.size());
     const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
@@ -6946,11 +6955,12 @@ static void CompileShaderLibraries()
                 // Must match LinkShaderLibraries: fragment flags 0 (alpha-to-coverage is created on link),
                 // vertex flags 1 when depth clamp is on.
                 const uint32_t flags = job.fragment ? 0u : (job.depthClamp ? 1u : 0u);
-                const uint32_t samples = job.fragment ? job.sampleCount : 1u;
+                // The host surfaces are all single-sampled (XenosBridge::CreateHostSurface).
+                constexpr uint32_t samples = uint32_t(RenderSampleCount::COUNT_1);
                 const ShaderLibraryKey key = MakeLibraryKey(job.shader, job.specConstants, samples, flags);
                 const uint32_t libraryFlags = job.fragment ? RenderGraphicsLibraryFlag::FRAGMENT_SHADER : RenderGraphicsLibraryFlag::PRE_RASTERIZATION;
                 GetShaderLibrary(key, [&] {
-                    return MakeStageLibrary(job.shader, job.specConstants, job.sampleCount, job.depthClamp, false, libraryFlags);
+                    return MakeStageLibrary(job.shader, job.specConstants, samples, job.depthClamp, false, libraryFlags);
                 });
                 done++;
             }
