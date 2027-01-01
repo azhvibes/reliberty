@@ -2732,3 +2732,20 @@ the whole screen for a character and kept little history anywhere.
 - **Measured at 60 fps**, held fire, worst frame, pixels over 40 levels off: rifle at night 72805 -> 49, SMG 52,
   Micro SMG 22, carbine 22, rifle while turning 55, short bursts 35. This street, flicker: still 0.07 %, walking 1.47 %.
   **Test at the frame rate that is played:** run one game at a time (three at once ran at 20-30 fps).
+
+## Anti-aliasing never ran in the episodes (2027-01-01)
+
+Neither the edge blending nor temporal AA did anything in Episodes from Liberty City, whatever the settings said.
+
+- **Cause.** Both look for the final composite by its shader's name, `rage_postfx/12`-`19`. The episodes draw with
+  their own file, `loose/rage_postfx_e2` (both of them; `_e1` has the same numbers up to 29 and was not seen in use).
+- **The shaders.** 0-25 have GTA IV's numbers and names. New are 26-29, the composites with film grain
+  (`PS_GTACompositeNoise` ..., The Lost and Damned), and 30-31, without bloom (`PS_GTACompositeNoBloomE2`, `...MBNoBloomE2`,
+  seen in The Ballad of Gay Tony). `GetFinalComposite` has their input slots.
+- **30 takes no depth.** The fog pass just before it (21, slot 0) does, so its texture is remembered for the frame.
+- **Film grain.** It is added before the tone map, new in every frame, so temporal AA averages it away: on a flat wall
+  the change from frame to frame drops from 2.6 to 0.17 levels. Keeping it would mean adding it after the accumulation.
+- **Checked** in both episodes at 720p: the materials are GTA IV's, no frame without its inputs while moving and while
+  switching the scale and temporal AA; held rifle fire at 60 fps in The Ballad of Gay Tony, 121 pixels over 40 levels
+  off in the worst frame.
+- **Still by GTA IV's names only:** debug switches (`XENOS_FIXED_EXPOSURE`, `XENOS_EXPOSURE_SCALE`, the frame summary's exposure).

@@ -1424,6 +1424,55 @@ namespace XenosBridge
     // codes PS_AAMergeFragments finds in the console's 2x MSAA G-buffer into G-buffer 2's alpha,
     // found in the scene depth the composite also binds.
     // ---------------------------------------------------------------------------------------
+    // The post-processing shaders of GTA IV (rage_postfx) and of the episodes (rage_postfx_e1, _e2):
+    // the same numbers up to 25, then the episodes' own final composites. Returns the number, -1 for
+    // any other shader.
+    static int32_t PostFxShader(const GuestShader* ps)
+    {
+        if (ps == nullptr || ps->shaderCacheEntry == nullptr)
+            return -1;
+        std::string_view name = ps->shaderCacheEntry->filename;
+        const auto skip = [&](std::string_view prefix)
+        {
+            const bool match = name.substr(0, prefix.size()) == prefix;
+            if (match)
+                name.remove_prefix(prefix.size());
+            return match;
+        };
+        if (!skip("shaders/") || (skip("loose/"), !skip("rage_postfx")))
+            return -1;
+        if (!skip("_e1"))
+            skip("_e2");
+        int32_t number = -1;
+        if (!skip("/") || std::from_chars(name.data(), name.data() + name.size(), number).ec != std::errc())
+            return -1;
+        return number;
+    }
+    // A final composite's inputs: the texture slots of the scene depth (-1: it takes none, see
+    // g_postFxDepth) and of the scene's colour, whose taps 0.5-1.5 texels away the edge codes choose.
+    struct FinalComposite
+    {
+        int32_t depthSlot = -1;
+        int32_t colorSlot = -1; // -1: no edge blending
+        bool valid = false;
+    };
+    static FinalComposite GetFinalComposite(int32_t postFx)
+    {
+        if ((postFx >= 12 && postFx <= 19) || // with and without motion blur, strong depth of field, its debug view
+            (postFx >= 26 && postFx <= 29) || // the episodes', with film grain
+            postFx == 31)                     // the episodes', without bloom, with motion blur
+            return { 1, 2, true };
+        if (postFx == 30)                     // the episodes', without bloom and depth of field
+            return { -1, 1, true };
+        if (postFx == 22)                     // PS_Simple
+            return { 1, -1, true };
+        return {};
+    }
+    // The scene depth the fog passes (20, 21, 24, 25) sampled last, and in which frame: they run just
+    // before the composite, in slot 0 what the other composites have in slot 1.
+    static GuestTexture* g_postFxDepth = nullptr;
+    static uint32_t g_postFxDepthFrame = ~0u;
+
     struct EdgeCodesArgs
     {
         GuestTexture* target; // G-buffer 2 (composite slot 0), RGBA8
@@ -7145,22 +7194,26 @@ namespace XenosBridge
             static const bool s_interpolantShiftAll = Debug::Get("XENOS_INTERPOLANT_SHIFT_ALL") != nullptr;
             args.interpolantShift = s_interpolantShiftAll || PixelShaderSamplesResolve(psContainer);
         }
-        // The final composites (rage_postfx/12-19; /22 is another final pass variant): what the
-        // edge anti-aliasing feeds below, and where temporal AA accumulates.
-        const bool isComposite = ps != nullptr && ps->shaderCacheEntry != nullptr &&
-            strncmp(ps->shaderCacheEntry->filename, "shaders/rage_postfx/1", 21) == 0 &&
-            ps->shaderCacheEntry->filename[21] >= '2' && ps->shaderCacheEntry->filename[21] <= '9' &&
-            strcmp(ps->shaderCacheEntry->filename + 22, ".xsh") == 0;
-        const bool isComposite22 = ps != nullptr && ps->shaderCacheEntry != nullptr &&
-            strcmp(ps->shaderCacheEntry->filename, "shaders/rage_postfx/22.xsh") == 0;
+        // The final composites: what the edge anti-aliasing feeds below, and where temporal AA
+        // accumulates.
+        const int32_t postFx = PostFxShader(ps);
+        if ((postFx == 20 || postFx == 21 || postFx == 24 || postFx == 25) && uintptr_t(g_boundTextures[0]) > 1 &&
+            RenderFormatIsDepth(g_boundTextures[0]->format))
+        {
+            g_postFxDepth = g_boundTextures[0];
+            g_postFxDepthFrame = g_frameIndex;
+        }
+        const FinalComposite composite = GetFinalComposite(postFx);
+        GuestTexture* const compositeDepth = !composite.valid ? nullptr : composite.depthSlot >= 0 ? g_boundTextures[composite.depthSlot] :
+            g_postFxDepthFrame == g_frameIndex ? g_postFxDepth : nullptr;
         // Edge anti-aliasing: the composites blend each pixel flagged in
-        // G-buffer 2 alpha (slot 0) with an HDR tap (slot 2) 0.5-1.5 texels away on the flagged
-        // side. Write the flags from the depth in slot 1 first (EdgeCodesArgs), and keep the taps
+        // G-buffer 2 alpha (slot 0) with an HDR tap 0.5-1.5 texels away on the flagged
+        // side. Write the flags from the scene depth first (EdgeCodesArgs), and keep the taps
         // in host texels: scaled by the resolution scale they reached 4.5 host pixels at 4K.
         // RELIBERTY_XENOS_EDGE_THRESHOLD=<x>: the second difference of 1 / z that counts as an
         // edge, relative to 1 / z (default 0.05). GTA IV's depth is reversed (far = 0);
         // RELIBERTY_XENOS_EDGE_STANDARD_DEPTH=1 assumes far = 1.
-        if (g_edgeAntiAliasing && isComposite)
+        if (g_edgeAntiAliasing && composite.valid && composite.colorSlot >= 0)
         {
             static const uint32_t s_flags = [] {
                 const char* threshold = Debug::Get("XENOS_EDGE_THRESHOLD");
@@ -7169,7 +7222,7 @@ namespace XenosBridge
                     (Debug::Get("XENOS_EDGE_STANDARD_DEPTH") == nullptr ? 0x80000000u : 0u);
             }();
             GuestTexture* target = g_boundTextures[0];
-            GuestTexture* depth = g_boundTextures[1];
+            GuestTexture* depth = compositeDepth;
             const bool valid = target != nullptr && depth != nullptr && uintptr_t(target) != 1 && uintptr_t(depth) != 1 &&
                 target->format == RenderFormat::R8G8B8A8_UNORM && RenderFormatIsDepth(depth->format) && target->scale == depth->scale;
             if (valid)
@@ -7178,13 +7231,13 @@ namespace XenosBridge
                 auto& edgeCmd = queue.enqueue();
                 edgeCmd.type = RenderCommandType::XenosEdgeCodes;
                 edgeCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&edgeArgs, sizeof(edgeArgs));
-                args.hostTexelOffsetSlots = 1u << 2;
+                args.hostTexelOffsetSlots = 1u << composite.colorSlot;
             }
             else
             {
                 static uint32_t s_logged = 0;
                 if (s_logged++ < 5)
-                    LOGF_IMPL(Utility, "Xenos", "edge AA: unexpected composite inputs (slot 0 fmt {} scale {}, slot 1 fmt {} scale {})",
+                    LOGF_IMPL(Utility, "Xenos", "edge AA: unexpected composite inputs (slot 0 fmt {} scale {}, depth fmt {} scale {})",
                         uintptr_t(target) > 1 ? int(target->format) : -1, uintptr_t(target) > 1 ? target->scale : 0.0f,
                         uintptr_t(depth) > 1 ? int(depth->format) : -1, uintptr_t(depth) > 1 ? depth->scale : 0.0f);
             }
@@ -7209,12 +7262,12 @@ namespace XenosBridge
         // Temporal AA (issue #47): accumulate the composite output, once per frame. The target is
         // the EDRAM surface the composite draws into (FB0; the resolve to the frontbuffer picks the
         // accumulated image up afterwards, and whatever the game draws after this - HUD - stays
-        // crisp). The matrices come from the depth texture in slot 1: the scene draws that filled
+        // crisp). The matrices come from the scene depth texture: the scene draws that filled
         // it recorded them with its depth surface.
-        if (g_temporalAA && (isComposite || isComposite22) && g_taaLastFrame != g_frameIndex)
+        if (g_temporalAA && composite.valid && g_taaLastFrame != g_frameIndex)
         {
             GuestSurface* target = GetColorSurface(0);
-            GuestTexture* depth = g_boundTextures[1];
+            GuestTexture* depth = compositeDepth;
             if (target != nullptr && depth != nullptr && uintptr_t(depth) != 1 &&
                 (target->format == RenderFormat::R16G16B16A16_FLOAT || target->format == RenderFormat::R8G8B8A8_UNORM) &&
                 RenderFormatIsDepth(depth->format) && target->scale == depth->scale)
@@ -7260,7 +7313,7 @@ namespace XenosBridge
                 g_taaStats.badInputs++;
                 static uint32_t s_logged = 0;
                 if (s_logged++ < 5)
-                    LOGF_IMPL(Utility, "Xenos", "temporal AA: unexpected composite inputs (target fmt {}, slot 1 fmt {} scale {})",
+                    LOGF_IMPL(Utility, "Xenos", "temporal AA: unexpected composite inputs (target fmt {}, depth fmt {} scale {})",
                         target != nullptr ? int(target->format) : -1,
                         uintptr_t(depth) > 1 ? int(depth->format) : -1, uintptr_t(depth) > 1 ? depth->scale : 0.0f);
             }
