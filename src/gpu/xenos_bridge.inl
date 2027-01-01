@@ -1504,7 +1504,8 @@ namespace XenosBridge
     static uint32_t g_taaUnionFrames = 3;   // previous frames' 3x3 boxes in the clip box; dev: live file taa_union "<still> [<moving>]"
     static uint32_t g_taaUnionFramesMoving = 3; // the same while the camera moves (each reprojected on its own)
     static float g_taaDynamicBlend = 0.5f;  // history weight cap on characters and vehicles (< 0: off); dev: taa_dynamic
-    static float g_taaSharpen = 1.0f;       // sharpening of the shown image, not of the history (0: none); dev: taa_sharpen
+    static float g_taaSharpen = 0.6f;       // sharpening of the shown image, not of the history (0: none); dev: taa_sharpen
+    static bool g_taaRange = true;          // no clip where the image only repeats the jitter's cycle; dev: taa_range 0 turns it off
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
@@ -1621,6 +1622,9 @@ namespace XenosBridge
     // frames themselves took 27 texels a pixel, as much as the rest of the pass.
     static constexpr uint32_t TAA_BOX_RING = 4;
     static GuestTexture* g_taaBoxes[TAA_BOX_RING] = {};
+    // The range of values each pixel has shown over the jitter's last cycles (xenos_taa_ps), with the
+    // history of the same index.
+    static GuestTexture* g_taaRanges[2] = {};
     static uint32_t g_taaBoxIndex = 0;
     static uint32_t g_taaPreviousValid = 0; // boxes written since the last reset (at most RING - 1 used)
     static uint32_t g_taaHistoryIndex = 0;
@@ -1752,8 +1756,10 @@ namespace XenosBridge
         float dynamicBlend;              // +316: history weight cap on characters and vehicles (< 0: off)
         uint32_t unionFramesMoving;      // +320: the same while the camera moves
         float sharpen;                   // +324: sharpening of the output (0: none)
-        uint32_t padding[2];
+        uint32_t rangeDescriptor;        // +328: the range seen up to the last frame
+        uint32_t padding;
     };
+    static_assert(offsetof(TaaConstants, rangeDescriptor) == 328);
     static_assert(offsetof(TaaConstants, curXScale) == 192);
     static_assert(offsetof(TaaConstants, prevXScale) == 224);
     static_assert(offsetof(TaaConstants, curHalfX) == 240);
@@ -1764,7 +1770,7 @@ namespace XenosBridge
     static_assert(offsetof(TaaConstants, boxDescriptors) == 304);
 
     // Dev builds, live file taa_record "<frames>": reads back the temporal AA pass's inputs (the
-    // composite, depth and stencil, the pass's constants) and the new history for that many frames in a
+    // composite, depth and stencil, the pass's constants) and the image it shows for that many frames in a
     // row and writes them to <debug dir>/taa_record_out/<n>.{color,depth,out,const,time}, tightly packed at the
     // area's size, so resolve variants can be compared offline on the same motion.
     static std::atomic<uint32_t> g_taaRecordRequest = 0;
@@ -1778,7 +1784,7 @@ namespace XenosBridge
     static std::vector<TaaRecordFrame> g_taaRecordFrames; // render thread
     static uint32_t g_taaRecordLeft = 0, g_taaRecordFlush = 0;
 
-    static void TaaRecord(const TaaConstants& constants, const double inverse[4][4], const TaaView& prev, GuestTexture* current, GuestTexture* depth, GuestTexture* out, uint32_t width, uint32_t height)
+    static void TaaRecord(const TaaConstants& constants, const double inverse[4][4], const TaaView& prev, GuestTexture* current, GuestTexture* depth, GuestSurface* out, uint32_t width, uint32_t height)
     {
         if (const uint32_t request = g_taaRecordRequest.exchange(0); request != 0 && g_taaRecordLeft == 0 && g_taaRecordFlush == 0)
             g_taaRecordLeft = request;
@@ -1873,20 +1879,21 @@ namespace XenosBridge
         std::copy_n(&inverse[0][0], 16, frame.invCurViewProj);
         memcpy(frame.prevViewProj, prev.rows, sizeof(frame.prevViewProj));
         frame.timeMs = double(SDL_GetTicksNS()) / 1e6;
-        const auto read = [&](GuestTexture* texture)
+        const RenderBox area(0, 0, int32_t(width), int32_t(height)); // the composite target is larger
+        const auto read = [&](GuestBaseTexture* texture, RenderTextureLayout after)
         {
             auto buffer = ::g_device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(width) * height * RenderFormatSize(texture->format)));
             AddBarrier(texture, RenderTextureLayout::COPY_SOURCE);
             FlushBarriers();
             commandList->copyTextureRegion(RenderTextureCopyLocation::PlacedFootprint(buffer.get(), texture->format, width, height, 1, width, 0),
-                RenderTextureCopyLocation::Subresource(texture->texture, 0));
-            AddBarrier(texture, RenderTextureLayout::SHADER_READ);
+                RenderTextureCopyLocation::Subresource(texture->texture, 0), 0, 0, 0, &area);
+            AddBarrier(texture, after);
             FlushBarriers();
             return buffer;
         };
-        frame.color = read(current);
-        frame.depth = read(s_target);
-        frame.out = read(out); // the new history: what the composite target holds too
+        frame.color = read(current, RenderTextureLayout::SHADER_READ);
+        frame.depth = read(s_target, RenderTextureLayout::SHADER_READ);
+        frame.out = read(out, RenderTextureLayout::COLOR_WRITE); // as shown: the history before the sharpening hides what that adds
         g_taaRecordFrames.push_back(std::move(frame));
         if (--g_taaRecordLeft == 0)
             g_taaRecordFlush = NUM_FRAMES + 2;
@@ -1905,7 +1912,7 @@ namespace XenosBridge
             return;
 
         // Per target format (the composite draws into R16G16B16A16_FLOAT; the history and the
-        // copy share it): the accumulation into [history, target, box] and the copy of the composite.
+        // copy share it): the accumulation into [history, target, box, range] and the copy of the composite.
         static std::unique_ptr<RenderShader> s_shader;
         struct Pipelines
         {
@@ -1916,6 +1923,7 @@ namespace XenosBridge
             s_shader = ::g_device->createShader(g_xenos_taa_ps_spirv, sizeof(g_xenos_taa_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
         const RenderFormat format = args.target->format;
         constexpr RenderFormat boxFormat = RenderFormat::R16G16B16A16_UINT;
+        constexpr RenderFormat rangeFormat = RenderFormat::R8G8B8A8_UINT;
         auto& pipelines = s_pipelines[format];
         if (pipelines.taa == nullptr)
         {
@@ -1923,7 +1931,7 @@ namespace XenosBridge
             desc.pipelineLayout = g_pipelineLayout.get();
             desc.vertexShader = g_copyShader.get();
             desc.pixelShader = s_shader.get();
-            const RenderFormat formats[] = { format, format, boxFormat };
+            const RenderFormat formats[] = { format, format, boxFormat, rangeFormat };
             desc.renderTargetCount = uint32_t(std::size(formats));
             for (uint32_t i = 0; i < desc.renderTargetCount; i++)
             {
@@ -1970,6 +1978,8 @@ namespace XenosBridge
             release(g_taaCurrent);
             for (GuestTexture*& texture : g_taaBoxes)
                 release(texture);
+            for (GuestTexture*& texture : g_taaRanges)
+                release(texture);
             g_taaHistoryIndex = 0;
             // Released with this frame's temporaries, after its fence. Destroying the views here
             // was undefined behaviour in the driver, and holding them until the next scale change
@@ -1996,12 +2006,16 @@ namespace XenosBridge
             g_taaCurrent = allocate(format);
             for (GuestTexture*& texture : g_taaBoxes)
                 texture = allocate(boxFormat);
+            for (GuestTexture*& texture : g_taaRanges)
+                texture = allocate(rangeFormat);
             reset = true; // whatever the history held was for another size or format
         }
 
         const uint32_t historyIndex = g_taaHistoryIndex; // read this frame; written by the other
         GuestTexture* historyNew = g_taaHistory[historyIndex];
         GuestTexture* historyOld = g_taaHistory[historyIndex ^ 1];
+        GuestTexture* rangeNew = g_taaRanges[historyIndex];
+        GuestTexture* rangeOld = g_taaRanges[historyIndex ^ 1];
 
         // This frame's box goes into the ring slot after the last one; the three before it are the
         // previous frames (fewer since a reset: a reset starts the union over).
@@ -2023,7 +2037,7 @@ namespace XenosBridge
         auto& accumulate = framebuffers.accumulate[historyIndex][boxIndex];
         if (accumulate == nullptr)
         {
-            const RenderTexture* taaAttachments[] = { historyNew->texture, args.target->texture, g_taaBoxes[boxIndex]->texture };
+            const RenderTexture* taaAttachments[] = { historyNew->texture, args.target->texture, g_taaBoxes[boxIndex]->texture, rangeNew->texture };
             RenderFramebufferDesc desc;
             desc.colorAttachments = taaAttachments;
             desc.colorAttachmentsCount = uint32_t(std::size(taaAttachments));
@@ -2077,10 +2091,11 @@ namespace XenosBridge
         }
         constants.unionFramesMoving = g_taaUnionFramesMoving;
         constants.sharpen = g_taaSharpen;
+        constants.rangeDescriptor = rangeOld->descriptorIndex;
         constants.velocityReject = 64.0f;
         constants.jitterX = args.jitterX;
         constants.jitterY = args.jitterY;
-        constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u));
+        constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u) | (g_taaRange ? 0u : 8u));
         constants.width = int32_t(width);
         constants.height = int32_t(height);
         constants.currentDescriptor = current->descriptorIndex;
@@ -2112,6 +2127,8 @@ namespace XenosBridge
             AddBarrier(g_taaBoxes[i], i == boxIndex ? RenderTextureLayout::COLOR_WRITE : RenderTextureLayout::SHADER_READ);
         AddBarrier(historyOld, RenderTextureLayout::SHADER_READ);
         AddBarrier(historyNew, RenderTextureLayout::COLOR_WRITE);
+        AddBarrier(rangeOld, RenderTextureLayout::SHADER_READ);
+        AddBarrier(rangeNew, RenderTextureLayout::COLOR_WRITE);
         AddBarrier(args.depth, RenderTextureLayout::SHADER_READ);
         AddBarrier(flags, RenderTextureLayout::SHADER_READ);
         FlushBarriers();
@@ -2134,7 +2151,7 @@ namespace XenosBridge
         AddBarrier(historyNew, RenderTextureLayout::SHADER_READ);
         FlushBarriers();
         if constexpr (Debug::kEnabled)
-            TaaRecord(constants, inverse, args.prev, current, args.depth, historyNew, width, height);
+            TaaRecord(constants, inverse, args.prev, current, args.depth, args.target, width, height);
 
         g_dirtyStates.renderTargetAndDepthStencil = true;
         g_dirtyStates.viewport = true;
@@ -7813,12 +7830,20 @@ void Video::XenosSwap()
                     XenosBridge::g_taaDynamicBlend = std::min(blend, 0.97f);
                 fclose(f);
             }
-            XenosBridge::g_taaSharpen = 1.0f;
+            XenosBridge::g_taaSharpen = 0.6f;
             if (FILE* f = OpenHostFile(Debug::Live("taa_sharpen"), "r"))
             {
-                float amount = 1.0f;
+                float amount = 0.0f;
                 if (fscanf(f, "%f", &amount) == 1)
                     XenosBridge::g_taaSharpen = std::clamp(amount, 0.0f, 2.0f);
+                fclose(f);
+            }
+            XenosBridge::g_taaRange = true;
+            if (FILE* f = OpenHostFile(Debug::Live("taa_range"), "r"))
+            {
+                int on = 1;
+                if (fscanf(f, "%d", &on) == 1)
+                    XenosBridge::g_taaRange = on != 0;
                 fclose(f);
             }
             if (FILE* f = OpenHostFile(Debug::Live("taa_union"), "r"))

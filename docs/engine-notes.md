@@ -2636,7 +2636,7 @@ Far wires, poles, railings and roof edges flickered with TAA + edges, worst at l
 - **Sharpness.** The history kernel is a cardinal spline with tangent 0.75, and the current frame's filter is
   tighter from one pixel of motion on. What is shown (not the history) is sharpened by the history's detail
   against a B-spline of the same texels, inside the clip box: walking, 0.80 -> 0.99 of the reference's
-  Laplacian energy. Live file `taa_sharpen`.
+  Laplacian energy. Live file `taa_sharpen`. (The limit and the amount changed since, see the next section.)
 - **Matrices.** This frame's inverse times each previous matrix is composed in double precision on the CPU.
   Through the world position in the shader, a still camera's history was read up to 0.01 pixels off every
   frame. No difference in sharpness was measured; the shader has one matrix less to multiply.
@@ -2663,3 +2663,33 @@ Far wires, poles, railings and roof edges flickered with TAA + edges, worst at l
   linear colour before the tonemap, object motion vectors and the HUD drawn at output size. FSR's luminance
   instability test, tried offline on the same frames, added almost nothing to the union. What they would add
   is temporal upscaling of a low internal resolution to the screen's.
+
+## Distant facades flickered with the jitter's own cycle (2027-01-01)
+
+At -51.21 -340.74 14.33, heading 1.4, looking up the street at noon, the distant towers flickered with the
+camera still, by up to 70 levels and exactly every 8 frames: 213 160 162 229 216 166 208 171, and again.
+
+- **Cause 1, the clip.** A window grid finer than a pixel gives each jitter phase another value, with no surface
+  nearer than the facade. The union's depth condition (against trails behind cars) left those out, so the
+  history was clipped to the current 3x3 every frame.
+- **Cause 2, the sharpening.** Its limit was the clip box, which jumps with the jitter: the shown image flickered
+  about twice as much as the history. `taa_record` saved the history, so the recordings did not show it;
+  now it saves the image shown.
+- **Fix: the range seen.** What only repeats is told from what changes by the 3x3's mean luma. An RGBA8 target
+  keeps its range over the jitter's last cycle and over the current one, the history's alpha counts the
+  frames. Within the range, and with two cycles in a row that agree, the history is not clipped. Outside it
+  the range is learnt again. Parked cars count while the camera is still; people never do.
+- **What did not work.** One cycle instead of two: a fading tail light's glow was learnt as the range and trailed
+  at night (0.55 -> 1.75 levels beside the car). The raw pixel instead of the 3x3's mean: more trails.
+  Comparing the history's local mean with the current one, without a range: no gain.
+- **Union.** Beyond about 90 m (depth 0.0005) any older box counts, where a trail is a pixel or two long. A near
+  pole that moved on still leaves its box out.
+- **Sharpening.** Limited by the history's own texels and a quarter of their range, amount 0.6 (was 1): as sharp
+  as before with the camera still (Laplacian 6.1, before 6.2).
+- **Measured** in the game at 1x against the previous rule on the same frames (offline), as in the section above.
+  Share of the changes over 8 levels: this street still 1.79 -> 1.03 % and walking 1.42 -> 1.11 %, in the
+  afternoon 2.44 -> 2.26 %; road, walking 4.89 -> 4.69 %; Broker, walking 4.37 -> 3.89 %; alley, turning
+  5.65 -> 5.39 %; taxi by day 0.90 -> 0.53 %, by night 0.24 -> 0.06 %. Only the surfaces beyond about 50 m
+  of this street: still 0.88 -> 0.12 %, walking 1.39 -> 0.33 %. Traffic moves these by about 0.5 points between runs.
+- **Cost.** None measurable: 1.78 ms at 1x and 6.7 ms at 2x before and after (the same iGPU); 8 bytes a pixel more.
+- **Still there.** Near detail while walking or turning improves little: the phases there never repeat exactly.
