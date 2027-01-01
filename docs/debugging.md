@@ -5,9 +5,15 @@ crash reports are in every build.
 
 ## Logs and crash reports
 
-Every run of a game makes a folder `<user folder>/logs/<yyyymmdd-hhmmss>-<game>/` (the user folder is the
-one with the saves: `~/.local/share/reliberty`, `%LOCALAPPDATA%\reliberty`, or next to the executable
-in portable mode):
+Every run of a game makes a folder `<yyyymmdd-hhmmss>-<game>` in:
+
+| | |
+|---|---|
+| Linux | `~/.local/share/reliberty/logs/` (`$XDG_DATA_HOME/reliberty/logs/` where that is set) |
+| Windows | `%LOCALAPPDATA%\reliberty\logs\`, that is `C:\Users\<user>\AppData\Local\reliberty\logs\` |
+| Portable mode | `logs` next to the executable |
+
+It holds:
 
 | File | Content |
 |---|---|
