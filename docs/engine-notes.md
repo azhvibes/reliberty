@@ -2294,10 +2294,10 @@ plume was passing a null pipeline cache.
 
 On NVIDIA, when the device advertises `graphicsPipelineLibraryFastLinking` together with dynamic
 rendering and extended dynamic state, every shader in the cache is compiled before the guest
-starts. A shader becomes one pre-rasterization or fragment library per spec-constant combination
-its mask allows (alpha test and alpha-to-coverage are never both set). Vertex shaders are compiled
-with and without depth clamp. Pixel shaders are compiled at sample counts 1, 2 and 4, which is
-what the game's surfaces use. The window shows the count while that runs, then links whatever
+starts. A shader becomes one pre-rasterization or fragment library per spec-constant value the
+game's draws use with it: alpha test on or off, times render target 0 plain, 7e3 float, or 7e3
+float with blending. Vertex shaders are compiled with and without depth clamp, pixel shaders at
+sample count 1, the only one the host surfaces have. The window shows the count while that runs, then links whatever
 `pipelines.bin` already has, and only then starts the guest. RADV, AMD's Windows driver and Adreno
 keep the background replay from the section above and do not wait.
 
@@ -2320,6 +2320,29 @@ file has never seen still compile on the render thread. The `pipelines:` line of
 is the measurement: time spent in `vkCreateGraphicsPipelines` on the render thread. A multi-millisecond
 link means that driver is not actually fast-linking, and it should take the recorded-pipeline wait
 instead.
+
+### NVIDIA start-up crash (2027-01-01, GitHub issue #27)
+
+v0.10.0 crashed in `nvoglv64.dll` (0xC0000005) on NVIDIA as soon as the shader compile was
+done; reproduced on an RTX 3090 (driver 610.74). The pipeline libraries were not the cause. The
+progress screen drew with `g_commandLists[0]`, which `CreateHostDevice` leaves open for the game's
+first frame, so it was reset, submitted and closed, and the game's first barrier went into a closed
+command buffer. RADV lets that pass, which is why `FORCE_SHADER_PRECOMPILE` did not show it. The
+screen now draws with the swap chain blit list.
+
+The same test showed the compile doing ten times the work it should:
+
+- `specConstantsMask` also holds the `SHADER_TRAIT_*` bits, and every trait doubled a shader's
+  variants. With those, the unused sample counts and the float bits of targets 1-3 (up to 256
+  variants for one shader) it was 57277 libraries, 497 s on 3 threads with a cold driver cache.
+  Now it is 5557 and 50 s; with the driver's cache warm, 0.2 s.
+- The vertex library was looked up with the pixel shader's spec constants in its key, missed, and
+  compiled again at the draw. Each stage's key now has only the bits that stage reads.
+- The fragment output library was created without the multisample state the specification asks for.
+
+Walking out of the first apartment on a first launch with a cold driver cache: 70 ms of pipeline
+creation on the render thread in all (176 pipelines, at most 0.2 ms each once the save is loaded),
+against 3.7 s with `NO_SHADER_PRECOMPILE` (single pipelines up to 142 ms, one frame of 1.4 s).
 
 ## Minimap line at 1080p (2026-12-07, issue #5)
 
