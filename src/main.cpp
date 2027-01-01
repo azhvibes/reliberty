@@ -27,6 +27,8 @@
 #include <ui/game_window.h>
 #include <ui/settings_host.h>
 #include <preload_executable.h>
+#include <reports/crash_report.h>
+#include <reports/run_log.h>
 #include <iostream>
 #include <app.h>
 
@@ -342,75 +344,6 @@ void init()
 }
 #endif
 
-#if defined(__linux__) && defined(__aarch64__)
-#include <csignal>
-#include <execinfo.h>
-#include <ucontext.h>
-#include <link.h>
-#include <dlfcn.h>
-
-// Crash reporter: the core dumps on the device are truncated (4 GB guest mapping), so write
-// everything needed to diagnose a crash to the log instead.
-static void CrashSignalHandler(int sig, siginfo_t* info, void* ucontextPtr)
-{
-    auto* uc = static_cast<ucontext_t*>(ucontextPtr);
-    const uintptr_t fault = reinterpret_cast<uintptr_t>(info->si_addr);
-    const uintptr_t guestBase = reinterpret_cast<uintptr_t>(g_memory.base);
-
-    Dl_info dl{};
-    dladdr(reinterpret_cast<void*>(&CrashSignalHandler), &dl);
-    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(dl.dli_fbase);
-
-    fprintf(stdout, "\n[Crash] signal %d code %d fault=0x%lx", sig, info->si_code, (unsigned long)fault);
-    if (fault >= guestBase && fault < guestBase + PPC_MEMORY_SIZE)
-        fprintf(stdout, " (guest 0x%08lx)", (unsigned long)(fault - guestBase));
-    fprintf(stdout, "\n[Crash] image base=0x%lx pc=0x%lx (offset 0x%lx) lr=0x%lx (offset 0x%lx) sp=0x%lx guestBase=0x%lx\n",
-        (unsigned long)imageBase,
-        (unsigned long)uc->uc_mcontext.pc, (unsigned long)(uc->uc_mcontext.pc - imageBase),
-        (unsigned long)uc->uc_mcontext.regs[30], (unsigned long)(uc->uc_mcontext.regs[30] - imageBase),
-        (unsigned long)uc->uc_mcontext.sp, (unsigned long)guestBase);
-    for (int i = 0; i < 31; i++)
-        fprintf(stdout, "x%-2d=%016lx%s", i, (unsigned long)uc->uc_mcontext.regs[i], (i % 4 == 3) ? "\n" : "  ");
-    fprintf(stdout, "\n");
-
-    if (auto* ctx = GetPPCContext())
-    {
-        // (ctr and the non-volatile registers are locals of the recompiled functions.)
-        fprintf(stdout, "[Crash] guest: lr=0x%08x r1=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r13=0x%08x\n",
-            uint32_t(ctx->lr), ctx->r1.u32, ctx->r3.u32, ctx->r4.u32, ctx->r5.u32, ctx->r13.u32);
-    }
-
-    void* frames[48];
-    const int count = backtrace(frames, 48);
-    fprintf(stdout, "[Crash] backtrace (image offsets):");
-    for (int i = 0; i < count; i++)
-        fprintf(stdout, " 0x%lx", (unsigned long)(reinterpret_cast<uintptr_t>(frames[i]) - imageBase));
-    fprintf(stdout, "\n");
-    fflush(stdout);
-
-    signal(sig, SIG_DFL);
-    raise(sig);
-}
-
-static void InstallCrashHandler()
-{
-    static std::vector<uint8_t> s_altStack(1 << 16);
-    stack_t ss{};
-    ss.ss_sp = s_altStack.data();
-    ss.ss_size = s_altStack.size();
-    sigaltstack(&ss, nullptr);
-
-    struct sigaction sa{};
-    sa.sa_sigaction = CrashSignalHandler;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGABRT })
-        sigaction(sig, &sa, nullptr);
-}
-#else
-static void InstallCrashHandler() {}
-#endif
-
 int main(int argc, char *argv[])
 {
     fprintf(stderr, "[boot] main\n");
@@ -424,7 +357,9 @@ int main(int argc, char *argv[])
         LOGN_WARNING("OS does not support registry.");
 
     os::logger::Init();
-    InstallCrashHandler();
+    RunLog::Start(g_game.id);
+    CrashReport::Install();
+    RunLog::WriteSystem();
 
     PreloadContext preloadContext;
     preloadContext.PreloadExecutable();
@@ -473,6 +408,7 @@ int main(int argc, char *argv[])
     Config::Load();
     SettingsHost::Init(App::s_episode);
     App::s_isSkipIntro = App::s_isSkipIntro || Config::SkipIntro;
+    RunLog::WriteSettings();
 
     // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
     // frames have thousands of small draws (shadow casters) per render pass, which the binning
@@ -506,7 +442,7 @@ int main(int argc, char *argv[])
         for (const auto& path : GetGameFilesSearchPaths())
             text += "\n  " + path.string();
         text += "\n\nOr start with --gamefiles <folder>.";
-        fprintf(stderr, "%s\n", text.c_str());
+        LOGN_ERROR(text);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty", text.c_str(), nullptr);
         std::_Exit(1);
     }
@@ -521,6 +457,7 @@ int main(int argc, char *argv[])
 
     if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
     {
+        LOGN_ERROR("No usable Vulkan device");
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
         std::_Exit(1);
     }

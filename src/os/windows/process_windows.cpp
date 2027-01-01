@@ -1,4 +1,5 @@
 #include <os/process.h>
+#include <reports/run_log.h>
 #include <windows.h>
 
 std::filesystem::path os::process::GetExecutablePath()
@@ -63,6 +64,7 @@ void os::process::ShowConsole()
         return;
     FILE* stream = nullptr;
     freopen_s(&stream, "CONOUT$", "w", stdout);
-    freopen_s(&stream, "CONOUT$", "w", stderr);
+    if (!RunLog::OwnsStderr()) // the log has it
+        freopen_s(&stream, "CONOUT$", "w", stderr);
     g_consoleVisible = true;
 }

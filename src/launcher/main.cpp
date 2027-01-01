@@ -10,6 +10,7 @@
 #include <debugging/debug_options.h>
 #include <os/logger.h>
 #include <os/process.h>
+#include <reports/crash_report.h>
 #include <ui/menu_kit.h>
 #include <ui/settings_menu.h>
 #include <user/config.h>
@@ -31,11 +32,17 @@
 
 #ifdef _WIN32
 #include <shellscalingapi.h>
+#else
+#include <sys/resource.h>
 #endif
 
 // Found by reliberty-builder, which must not mistake an older reliberty (GTA IV's own executable then)
 // for the launcher.
 extern "C" __attribute__((used)) const char g_relibertyLauncherMarker[] = "reliberty-launcher-marker";
+
+// Found by the crash handler of the games, which must not give --crash-report to a launcher that does not
+// know it: that one would start the game again. kWindowMarker1 and 2 (reports/crash_report.h).
+extern "C" __attribute__((used)) const char g_relibertyCrashWindowMarker[] = "reliberty-launcher-shows-crash-reports";
 
 namespace
 {
@@ -53,9 +60,15 @@ namespace
     bool g_starting = false, g_quit = false, g_animating = false;
     float g_strip = -1.0f; // how far the tabs are scrolled
 
-    enum Option { kStart, kSettings, kExit };
+    std::filesystem::path g_crash; // --crash-report: the folder of a run that crashed
+
+    enum Option { kStart, kSettings, kExit, kOpenReport };
     std::vector<std::pair<Option, const char*>> Options()
     {
+        if (!g_crash.empty() && g_games.empty())
+            return { { kOpenReport, "Open the report's folder" }, { kExit, "Close" } };
+        if (!g_crash.empty())
+            return { { kOpenReport, "Open the report's folder" }, { kStart, "Start the game again" }, { kExit, "Close" } };
         if (g_games.empty())
             return { { kExit, "Exit" } };
         return { { kStart, "Start" }, { kSettings, "PC settings" }, { kExit, "Exit" } };
@@ -307,12 +320,24 @@ namespace
         case kExit:
             g_quit = true;
             break;
+        case kOpenReport:
+        {
+            const std::u8string path = g_crash.generic_u8string();
+            std::string url = path.starts_with(u8'/') ? "file://" : "file:///";
+            for (const char8_t c : path)
+            {
+                const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("/:-_.~", char(c)) != nullptr;
+                url += plain ? std::string(1, char(c)) : fmt::format("%{:02X}", unsigned(c));
+            }
+            g_status = SDL_OpenURL(url.c_str()) ? "" : "No file manager to open it with";
+            break;
+        }
         }
     }
 
     void OnKey(Key key)
     {
-        const int options = int(Options().size()), games = int(g_games.size());
+        const int options = int(Options().size()), games = g_crash.empty() ? int(g_games.size()) : 1;
         switch (key)
         {
         case Key::Up:     g_option = (g_option + options - 1) % options; break;
@@ -388,6 +413,54 @@ namespace
         c.Fade(first, left, right, std::min(kFade, g_strip), std::min(kFade, std::max(0.0f, total - room - g_strip)));
     }
 
+    void DrawOptions(const Canvas& c, float margin, float top, ImU32 accent)
+    {
+        const auto options = Options();
+        const bool mouseMoved = ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f;
+        for (size_t i = 0; i < options.size(); i++)
+        {
+            const Rect row{ margin - 24.0f, top + 54.0f * float(i), 540.0f, 54.0f };
+            const bool clicked = c.Clicked(row);
+            if ((mouseMoved && c.Hovered(row)) || clicked)
+                g_option = int(i);
+            c.Text(margin, row.Middle(), options[i].second, 44.0f, g_option == int(i) ? accent : Color(0xA4A4A4));
+            if (clicked)
+                MenuKit::Push(Key::Accept);
+        }
+    }
+
+    // --crash-report: instead of the launcher.
+    void DrawCrash(const Canvas& c)
+    {
+        const bool compact = c.height < 900.0f;
+        const float margin = c.width < 1500.0f ? 56.0f : 96.0f, width = c.width - 2.0f * margin;
+        const PlayedGame game = g_games.empty() ? PlayedGame{} : g_games[size_t(g_selected)].game;
+        const ImU32 accent = Color(game.accent), text = Color(0xB9B9B9);
+
+        c.Text(margin, compact ? 60.0f : 130.0f, (g_games.empty() ? "The game" : g_games[size_t(g_selected)].title) + " crashed", 46.0f, accent);
+        const float top = compact ? 104.0f : 178.0f;
+        c.Rule(top, game.rainbow);
+        float y = top + 48.0f;
+        y += c.Paragraph(margin, y, width, "A report of this run was saved in this folder:", 27.0f, 39.0f, text);
+        const std::u8string folder = g_crash.u8string();
+        const std::string path(folder.begin(), folder.end());
+        c.Text(margin, y + 22.0f, path, std::min(27.0f, 27.0f * width / std::max(1.0f, c.TextWidth(path, 27.0f))), Color(0xFFFFFF));
+        y += 62.0f;
+        y += c.Paragraph(margin, y, width, "To have it looked at, put the folder in a zip file and attach it to an issue at "
+            "github.com/azhvibes/reliberty/issues, with what you were doing when it happened. Nothing is sent by itself.", 27.0f, 39.0f, text);
+        y += 18.0f;
+        y += c.Paragraph(margin, y, width, std::filesystem::exists(g_crash / "crash.dmp") ?
+            "It holds the log, the crash, your PC's hardware and system version and your settings. Your user name is taken out of the "
+            "texts, but crash.dmp, a memory dump, can contain it; leave that file out if you mind." :
+            "It holds the log, the crash, your PC's hardware and system version and your settings. Your user name is taken out.",
+            27.0f, 39.0f, text);
+        DrawOptions(c, margin, y + 30.0f, accent);
+
+        const float footer = c.height - (compact ? 38.0f : 60.0f);
+        c.Text(margin, footer, g_status, 23.0f, accent);
+        MenuKit::Hints(c, c.width - margin, footer, { { Key::Down, "UD", "\u2191 \u2193", "Move" }, { Key::Accept, "A", "Enter", "Select" } });
+    }
+
     void DrawLauncher(const Canvas& c, float seconds)
     {
         const bool compact = c.height < 900.0f;
@@ -415,18 +488,7 @@ namespace
         c.Rule(top, game.rainbow);
         c.Rule(bottom, game.rainbow);
 
-        const auto options = Options();
-        const bool mouseMoved = ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f;
-        for (size_t i = 0; i < options.size(); i++)
-        {
-            const Rect row{ margin - 24.0f, top + 44.0f + 54.0f * float(i), 540.0f, 54.0f };
-            const bool clicked = c.Clicked(row);
-            if ((mouseMoved && c.Hovered(row)) || clicked)
-                g_option = int(i);
-            c.Text(margin, row.Middle(), options[i].second, 44.0f, g_option == int(i) ? accent : Color(0xA4A4A4));
-            if (clicked)
-                MenuKit::Push(Key::Accept);
-        }
+        DrawOptions(c, margin, top + 44.0f, accent);
 
         const float footer = c.height - (compact ? 38.0f : 60.0f);
         c.Text(margin, footer, g_status, 23.0f, accent);
@@ -569,6 +631,8 @@ namespace
             const Canvas canvas = Canvas::Make(ImGui::GetBackgroundDrawList(), io.DisplaySize, pixels, std::clamp(float(Config::MenuScale), 0.5f, 2.0f));
             if (g_starting)
                 DrawStarting(canvas);
+            else if (!g_crash.empty())
+                DrawCrash(canvas);
             else
             {
                 const int first = canvas.VertexCount();
@@ -582,7 +646,15 @@ namespace
         SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
         SDL_RenderClear(g_renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);
+#ifdef __linux__
+        // SDL waits for the next frame without end when the Wayland compositor is gone (a gamescope session
+        // that was closed): the launcher would stay, with a processor to itself. SIGALRM ends it.
+        alarm(10);
         SDL_RenderPresent(g_renderer);
+        alarm(0);
+#else
+        SDL_RenderPresent(g_renderer);
+#endif
     }
 }
 
@@ -602,6 +674,19 @@ int main(int argc, char* argv[])
             show = true;
         else if (strcmp(argv[i], "--sdl-video-driver") == 0 && i + 1 < argc)
             videoDriver = argv[++i];
+        else if (strcmp(argv[i], "--crash-report") == 0 && i + 1 < argc)
+        {
+#ifdef _WIN32
+            int count = 0;
+            LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count); // in any characters
+            g_crash = wide != nullptr && i + 1 < count ? wide[i + 1] : L"";
+            i++;
+#else
+            g_crash = argv[++i];
+            // Started by the thread that crashed, which may have had a higher priority.
+            setpriority(PRIO_PROCESS, 0, 0);
+#endif
+        }
     }
 
     Config::Load();
@@ -612,7 +697,7 @@ int main(int argc, char* argv[])
         if (g_games[i].game.key == Config::LastPlayed.Value)
             g_selected = int(i);
     }
-    if (g_games.size() == 1 && !show && Config::ShowLauncher != EShowLauncher::Always)
+    if (g_games.size() == 1 && !show && g_crash.empty() && Config::ShowLauncher != EShowLauncher::Always)
     {
         if (StartGame(g_games[0], argc, argv))
             return WaitForGame();

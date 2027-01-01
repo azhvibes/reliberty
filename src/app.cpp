@@ -50,6 +50,7 @@ void App::RequestExit()
 void App::Exit()
 {
     Config::Save();
+    LOGN("Ended normally"); // the last line of a log that has it: anything else was a crash or a kill
 
 #ifdef _WIN32
     timeEndPeriod(1);

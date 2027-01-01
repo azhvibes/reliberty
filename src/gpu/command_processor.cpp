@@ -17,6 +17,7 @@
 #include <vector>
 #include <atomic>
 #include <thread>
+#include <reports/crash_report.h>
 
 namespace GpuCP
 {
@@ -888,6 +889,7 @@ namespace
 
     void CommandProcessorThread()
     {
+        CrashReport::InitThread();
         GuestThreadContext ctx(1);
         uint32_t readIndex = 0;
         auto lastStats = std::chrono::steady_clock::now();

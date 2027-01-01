@@ -1,5 +1,6 @@
 #include <os/logger.h>
 #include <debugging/debug_options.h>
+#include <reports/run_log.h>
 
 #include <cstdio>
 #include <mutex>
@@ -47,6 +48,8 @@ static void PrintLine(FILE* file, const std::string_view str, const char* func)
 void os::logger::Log(const std::string_view str, ELogType type, const char* func)
 {
     PrintLine(stdout, str, func);
+    if (!RunLog::Folder().empty())
+        RunLog::Write(func ? fmt::format("[{}] {}", func, str) : std::string(str));
 
     if (FILE* file = LogFile())
     {

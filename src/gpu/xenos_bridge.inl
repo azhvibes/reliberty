@@ -8271,6 +8271,8 @@ void Video::XenosSwap()
         }
         GpuCP::SetPacketTrace(XenosBridge::TraceFrame());
     }
+    if constexpr (Debug::kEnabled)
+        CrashReport::PollTest();
 
     // Gameplay start (for input recording/replay): the first run of 10 frames with a 3D scene after
     // a save was opened for loading (XamContentCreateEx arms it); loading screens draw far less.

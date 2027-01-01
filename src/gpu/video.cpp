@@ -32,6 +32,7 @@
 #include <patches/aspect_ratio_patches.h>
 #include <patches/gta4_bounds_store.h>
 #include <patches/gta4_test_switches.h>
+#include <reports/crash_report.h>
 #include <user/config.h>
 #include <user/paths.h>
 #include <sdl_listener.h>
@@ -2216,6 +2217,25 @@ static void BeginCommandList()
     g_readyForCommands.notify_one();
 }
 
+static const char *DeviceTypeName(RenderDeviceType type);
+
+// For bug reports: most of them depend on the GPU and its driver.
+static void LogDevice()
+{
+    const RenderDeviceDescription& device = g_device->getDescription();
+    const uint64_t version = device.driverVersion;
+    // Vulkan leaves the number's layout to the driver.
+    std::string driver = fmt::format("{}.{}.{}", version >> 22, (version >> 12) & 0x3FF, version & 0xFFF);
+    if (device.vendor == RenderDeviceVendor::NVIDIA)
+        driver = fmt::format("{}.{:02}", version >> 22, (version >> 14) & 0xFF);
+#ifdef _WIN32
+    else if (device.vendor == RenderDeviceVendor::INTEL)
+        driver = fmt::format("{}.{}", version >> 14, version & 0x3FFF);
+#endif
+    LOGF_IMPL(Utility, "Video", "GPU: {} ({}), driver {} (0x{:X}), {} MB", device.name, DeviceTypeName(device.type), driver, version,
+        device.dedicatedVideoMemory >> 20);
+}
+
 bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 {
     (void)graphicsApiRetry;
@@ -2268,6 +2288,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
 
     g_capabilities = g_device->getCapabilities();
+    LogDevice();
 
     LoadEmbeddedResources();
 
@@ -7329,6 +7350,7 @@ static void SetClipPlane(GuestDevice* device, uint32_t index, const be<float>* p
 
 static std::thread g_renderThread([]
     {
+        CrashReport::InitThread();
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         GuestThread::SetThreadName(GetCurrentThreadId(), "Render Thread");
@@ -7984,6 +8006,7 @@ static void CompilePipeline(XXH64_hash_t pipelineHash, const PipelineState& pipe
 
 static void PipelineCompilerThread()
 {
+    CrashReport::InitThread();
 #ifdef _WIN32
     int threadPriority = THREAD_PRIORITY_LOWEST;
     SetThreadPriority(GetCurrentThread(), threadPriority);

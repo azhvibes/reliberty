@@ -56,7 +56,11 @@ namespace
         }
         bool InGame() override { return true; }
         bool ScreenSize(int& width, int& height) override { return GameWindow::GetDesktopSize(&width, &height); }
-        void Changed(const IConfigDef* def) override { Apply(def); }
+        void Changed(const IConfigDef* def) override
+        {
+            LOGF_UTILITY("{}.{} = {}", def->GetSection(), def->GetName(), def->ToString());
+            Apply(def);
+        }
         void SetBinding(ConfigDef<std::string>* def, const std::string& value) override { GTA4Controls::SetBinding(def, value); }
         void Save() override { g_savePending = true; }
         void Closed() override { ImGuiMenu::NoteClosed(); }

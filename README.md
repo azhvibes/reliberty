@@ -140,8 +140,14 @@ own (`config-<game>.toml` next to `config.toml`). Episodes from Liberty City kee
 |---|---|---|
 | Settings (`config.toml`) | `~/.config/reliberty/` | `%APPDATA%\reliberty\` |
 | Saves, bookmarks | `~/.local/share/reliberty/` | `%LOCALAPPDATA%\reliberty\` |
+| Logs, crash reports | `~/.local/share/reliberty/logs/` | `%LOCALAPPDATA%\reliberty\logs\` |
 
-A `portable.txt` next to the executable keeps both in that folder instead.
+A `portable.txt` next to the executable keeps them all in that folder instead.
+
+**Reporting a problem:** every run leaves a folder in `logs/`, named after its date, time and game, with
+the log and, after a crash, a crash report. Put the folder of the run that went wrong in a zip file and
+attach it to your [issue](https://github.com/azhvibes/reliberty/issues). Nothing is sent by itself;
+[what is in it](docs/debugging.md#logs-and-crash-reports).
 
 `--skip-intro` (or **Skip intro** in PC settings > General, `SkipIntro = true` under `[System]`)
 goes straight from the start to loading the save. `--episode tlad` or `--episode tbogt` starts
