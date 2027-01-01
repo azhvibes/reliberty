@@ -90,8 +90,9 @@ cbuffer SharedConstants : register(b2, space4)
 #define TAA_FLAG_DEBUG_MOTION 4
 #define TAA_FLAG_NO_REPEAT 8
 
-// Frames in one cycle of the jitter (the bridge's Halton sequence).
-#define TAA_CYCLE 8
+// Frames without a change after which a pixel is steady: two cycles of the jitter (the bridge's TaaPhase,
+// whose order makes a flash at any steady rate fail the repeat test within them).
+#define TAA_STEADY 16
 // Frames without a change after which the previous frames' boxes count again (the three of them, and this one).
 #define TAA_CALM 4
 // The history's weight grows as 1/2, 2/3, 3/4 ... after a change, up to this many frames.
@@ -105,11 +106,11 @@ struct PSOutput
     uint4 range : SV_Target3;    // the 3x3's mean luma in each phase of the jitter's last cycle, two in each channel
 };
 
-// The history's alpha: bit 0 where a character or vehicle was, bits 1-4 the frames since the image last
-// changed (see the repeat test), bits 5-9 the frames the history holds since it was last clipped.
+// The history's alpha: bit 0 where a character or vehicle was, bits 1-5 the frames since the image last
+// changed (see the repeat test), bits 6-10 the frames the history holds since it was last clipped.
 float HistoryAlpha(bool dynamic, uint calm, uint count)
 {
-    return float(count * 32 + min(calm, 15) * 2 + (dynamic ? 1 : 0));
+    return float(count * 64 + min(calm, 31) * 2 + (dynamic ? 1 : 0));
 }
 
 // p is homogeneous: the unprojected point has w != 1 (the inverse of a projection), so the
@@ -408,11 +409,12 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // itself: the window grids of distant towers hit a light or a dark line depending on the
             // jitter, without anything nearer there, and went through the whole swing every
             // cycle. But they repeat: the mean of the 3x3 is what it was in the same phase one cycle
-            // ago. Where that held for a whole cycle nothing changes here, and the history is taken as
+            // ago. Where that held for two cycles nothing changes here, and the history is taken as
             // it is. Where it does not hold something changed, whatever it is: also what the
             // stencil and the depth do not show, like the see-through ad on a taxi's roof, which has
             // those of the street behind it. (The range of the values over the last two cycles was not
-            // enough: automatic fire held it open, and the flash was averaged away, then lingered.)
+            // enough: automatic fire held it open, and the flash was averaged away, then lingered. So it was
+            // with the phases in the same order every cycle: at 60 fps a rifle fires every 8 frames.)
             bool steady = false;
             uint calm = TAA_CALM;
             if ((flags & TAA_FLAG_NO_REPEAT) == 0)
@@ -423,14 +425,15 @@ PSOutput shaderMain(in float4 position : SV_Position)
                 const float swing = float(max(max(most.x, most.y), max(most.z, most.w))) - float(min(min(least.x, least.y), min(least.z, least.w)));
                 const uint phase = (flags >> 4) & 7, channel = phase >> 1;
                 const uint before = (phase & 1) != 0 ? seenHigh[channel] : seenLow[channel];
-                // In motion the pixel comes from between those of the last frames.
-                const float tolerance = 3.0 + 0.25 * swing + 0.5 * saturate(velocity * 2.0) * (hi.x - lo.x) * 255.0;
-                calm = abs(float(meanLuma) - float(before)) <= tolerance ? min(((previousAlpha >> 1) & 15) + 1, 15) : 0;
+                // In motion the pixel comes from between those of the last frames. Capped, or a flash
+                // in the last cycle would let the glow around the next one pass.
+                const float tolerance = 3.0 + min(0.25 * swing, 8.0) + 0.5 * saturate(velocity * 2.0) * (hi.x - lo.x) * 255.0;
+                calm = abs(float(meanLuma) - float(before)) <= tolerance ? min(((previousAlpha >> 1) & 31) + 1, TAA_STEADY) : 0;
                 seen[channel] = (phase & 1) != 0 ? seenLow[channel] + meanLuma * 256 : seenHigh[channel] * 256 + meanLuma;
                 output.range = seen;
                 // A parked car holds as still as a wall; people never quite do.
                 const bool parked = moving && velocity < 0.5 && (stencil.Load(int3(p, 0)).r & 7) == 2;
-                steady = calm >= TAA_CYCLE && (!moving || parked);
+                steady = calm >= TAA_STEADY && (!moving || parked);
             }
             if (steady)
                 moving = false;
@@ -485,7 +488,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // remainder hung in the air for a while, like smoke behind a car. So the average
             // starts over, and the new frames replace it at once.
             const float changed = moving ? 1.0 : saturate((length(hist - histRaw) * 255.0 - 4.0) / 16.0);
-            const uint count = min(uint(float(previousAlpha >> 5) * (1.0 - changed)) + 1, TAA_MAX_COUNT);
+            const uint count = min(uint(float(previousAlpha >> 6) * (1.0 - changed)) + 1, TAA_MAX_COUNT);
             if (count < TAA_MAX_COUNT)
                 blend = min(blend, float(count) / float(count + 1));
             const float3 curY = lerp(curRawY, RgbToYCoCg(curFiltered.rgb), weak);

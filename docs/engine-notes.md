@@ -2710,8 +2710,8 @@ the whole screen for a character and kept little history anywhere.
 - **Cause 3, flash.** A flash every 5-6 frames keeps the range seen open from black to white, two cycles agree,
   and the pixel counted as steady: the flash was averaged away and then stayed.
 - **Fix, the repeat test.** Instead of a range, an RGBA16_UINT target keeps the 3x3's mean luma in each of the jitter's
-  eight phases. The same value as one cycle ago (within 3 levels and a quarter of the cycle's swing, more in motion)
-  for eight frames: steady, the history is not clipped. Another value: something changed, and no older box
+  eight phases. The same value as one cycle ago (within 3 levels and a quarter of the cycle's swing, at most 8, more in motion)
+  for two cycles: steady, the history is not clipped. Another value: something changed, and no older box
   counts for the next four frames. The 90 m rule is gone.
 - **Fix, the average starts over.** A history clipped by more than 4 levels (fully from 20) loses its weight, which then
   grows as 1/2, 2/3, 3/4. Clipping alone left the nearest colour of the 3x3 there, fading at 0.88-0.97 a frame.
@@ -2722,3 +2722,12 @@ the whole screen for a character and kept little history anywhere.
 - **Flicker**, same frames, share of the changes over 8 levels (the original pass in brackets): street still
   0.14 -> 0.14 % (22.6), walking 2.04 -> 2.44 % (14.4), driving 5.10 -> 5.50 % (13.0). The price of the 90 m rule.
 - **Cost.** 1.80 ms at 1x and 6.3 ms at 2x, as before; 8 bytes a pixel more for the two targets.
+- **A rifle fires every 8 frames at 60 fps** (134 ms), the jitter's own cycle. With the offsets in the same order
+  every cycle, each flash met the same phase, passed the repeat test, and was averaged away again: up to
+  72 800 pixels a frame over 40 levels off. The recordings above ran at 30 fps, where it is 5 frames. The
+  order now changes every cycle (`TaaPhase`: index XOR 0, 5, 3, 6) and a pixel is steady after two cycles, not
+  one. By simulation no steady rate from 2 to 30 frames passes; with one cycle, or other orders, some do. The
+  swing's share of the tolerance is capped, or a flash let the glow around the next one pass.
+- **Measured at 60 fps**, held fire, worst frame, pixels over 40 levels off: rifle at night 72805 -> 49, SMG 52,
+  Micro SMG 22, carbine 22, rifle while turning 55, short bursts 35. This street, flicker: still 0.07 %, walking 1.47 %.
+  **Test at the frame rate that is played:** run one game at a time (three at once ran at 20-30 fps).

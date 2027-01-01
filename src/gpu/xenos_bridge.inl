@@ -1507,6 +1507,16 @@ namespace XenosBridge
     static float g_taaSharpen = 0.6f;       // sharpening of the shown image, not of the history (0: none); dev: taa_sharpen
     static bool g_taaRange = true;          // the test whether the image only repeats the jitter's cycle; dev: taa_range 0 turns it off
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
+    // This frame's place in the jitter's cycle. The eight offsets come in another order every cycle,
+    // so that what happens every 8 frames (a rifle's flash at 60 fps) meets another offset each
+    // time: xenos_taa_ps compares a pixel with itself at the same offset, and took such flashes for
+    // the jitter's own flicker. With these masks and the two cycles it waits, no steady rate between 2
+    // and 30 frames passes the test.
+    static uint32_t TaaPhase()
+    {
+        constexpr uint32_t masks[4] = { 0, 5, 3, 6 };
+        return g_taaFixedPhase >= 0 ? uint32_t(g_taaFixedPhase) & 7 : (g_taaJitterIndex & 7) ^ masks[(g_taaJitterIndex >> 3) & 3];
+    }
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
     static bool g_taaConstantsJittered = false; // the device's c8-c11 hold the last draw's jittered matrix
@@ -6901,7 +6911,7 @@ namespace XenosBridge
                 {
                     // +- 1 / 2 host texel, in guest pixels: the render pixels are scale times
                     // smaller than the guest's, so the jitter stays within one rendered pixel.
-                    const uint32_t phase = g_taaFixedPhase >= 0 ? uint32_t(g_taaFixedPhase) : (g_taaJitterIndex & 7);
+                    const uint32_t phase = TaaPhase();
                     const float jitterX = (RadicalInverse(phase + 1, 2) - 0.5f) * g_taaJitterScale / ResolutionScale();
                     const float jitterY = (RadicalInverse(phase + 1, 3) - 0.5f) * g_taaJitterScale / ResolutionScale();
                     // Guest pixels to NDC: one guest pixel is 1 / xScale (the viewport spans 2 * xScale).
@@ -7229,7 +7239,7 @@ namespace XenosBridge
                     TaaArgs taaArgs{ target, depth, curIt->second,
                         prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second,
                         args.halfPixelX, args.halfPixelY, jittered ? g_taaFrameJitter[0] : 0.0f, jittered ? g_taaFrameJitter[1] : 0.0f,
-                        g_taaFixedPhase >= 0 ? uint32_t(g_taaFixedPhase) & 7 : g_taaJitterIndex & 7, reset };
+                        TaaPhase(), reset };
                     const auto extent = [](float viewportEnd, int32_t scissorEnd, uint32_t size)
                     {
                         const uint32_t end = viewportEnd > 0.0f ? uint32_t(std::ceil(viewportEnd)) : size;
