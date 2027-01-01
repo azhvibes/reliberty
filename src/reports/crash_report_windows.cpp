@@ -143,7 +143,7 @@ namespace
     void WriteStack(Writer& out, const Executable& exe, CONTEXT context)
     {
         out << "\nCall stack:\n";
-        for (int i = 0; i < 64 && context.Rip != 0; i++)
+        for (int i = 0; i < 64 && (i == 0 || context.Rip != 0); i++) // 0 first: a call to a null pointer
         {
             out << "  ";
             WriteCode(out, exe, context.Rip);
@@ -267,7 +267,9 @@ namespace
         if ((record.ExceptionCode & kCxxExceptionMask) == kCxxException && (record.ExceptionFlags & EXCEPTION_NONCONTINUABLE) == 0)
             return EXCEPTION_CONTINUE_EXECUTION;
         Report(exception);
-        return EXCEPTION_CONTINUE_SEARCH; // Windows' own error reporting, and the exit code
+        // Ends the process with the exception as its exit code. Passed on to the system, its error window
+        // would keep the game, and the launcher waiting for it, until someone closes that.
+        return EXCEPTION_EXECUTE_HANDLER;
     }
 
     void OnAbort(int)

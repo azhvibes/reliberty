@@ -47,6 +47,7 @@ build/run-x64/live/cheat`).
 `test/desktop/crash-test.sh` crashes a dev build in five ways (`segv`, `null-call`, `abort`, `throw`,
 `stack`), each in a run of its own, and checks the log and crash report it leaves and that the crash
 window closes with its display. `BIN=<launcher>.exe WAIT=30` does the same with a Windows build under Wine.
+Wine calls no handler after a stack overflow, so `stack` is skipped there: check it on real Windows.
 
 The virtual KWin runs in a session of its own (private D-Bus, `XDG_RUNTIME_DIR` under `/tmp`,
 KDE configuration), so it does not touch the desktop: on the desktop's bus it took over the

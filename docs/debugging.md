@@ -35,7 +35,7 @@ handlers. They run in a broken process: no allocation, no locks where it can be 
 the report written before the next is tried. On Linux it is a signal handler on a stack of its own, with a
 15 s limit; then the default action follows (a core dump where the system keeps them). On Windows the
 crashed thread hands over to two threads made at the start, one for the text and one for the minidump;
-then Windows' own error reporting follows. Afterwards the launcher shows where the report is
+then the game ends, without Windows' own error window. Afterwards the launcher shows where the report is
 (`reliberty --crash-report <folder>`): on Linux the handler starts it, on Windows the launcher that waits
 for the game does, so there is no window for a game started without it.
 

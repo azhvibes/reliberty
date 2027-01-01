@@ -15,9 +15,12 @@ export ROOT
 crash() {
     local kind=$1 run="$ROOT/build/run-crash-$1" report want
     ulimit -c 0
-    rm -rf "$run/logs"
+    if [[ $kind == stack && $BIN == *.exe ]]; then
+        echo "skip stack: Wine ends the thread without calling any handler; needs real Windows"; return 0
+    fi
+    rm -rf "$run/logs" "$run/window.txt"
     GAME=launcher INSTALLED=gta4-us RUN_NAME="crash-$kind" SCREEN=1 \
-        PRESHOT="echo $kind > live/crash; sleep 8; \"$ROOT/test/desktop/screen.sh\" window.png" \
+        PRESHOT="echo $kind > live/crash; sleep 8; pgrep -af -- '[-]-crash-report.*run-crash-$kind' > window.txt || true; \"$ROOT/test/desktop/screen.sh\" window.png" \
         "$ROOT/test/desktop/run-headless.sh" "$WAIT" "$run/shot.ppm" > "$run.out" 2>&1
     report="$(ls -d "$run"/logs/*/crash.txt 2>/dev/null | tail -1)"
     [ -n "$report" ] || { echo "FAIL $kind: no crash.txt in $run/logs"; return 1; }
@@ -33,6 +36,7 @@ crash() {
     for text in "$want" 'Call stack:' 'Guest registers:\|Not a guest thread'; do
         grep -q -- "$text" "$report" || { echo "FAIL $kind: no \"$text\" in $report"; return 1; }
     done
+    [ -s "$run/window.txt" ] || { echo "FAIL $kind: no crash window (see $run/window.png)"; return 1; }
     # Its compositor is gone: the crash window has to go too.
     for i in $(seq 15); do pgrep -f "^$run/reliberty --crash-report" > /dev/null || break; sleep 1; done
     if pkill -9 -f "^$run/reliberty --crash-report"; then echo "FAIL $kind: the crash window outlived its display"; return 1; fi

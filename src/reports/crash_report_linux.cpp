@@ -321,7 +321,7 @@ namespace
             out << "\n";
             CrashReport::WriteHead(out);
             (((out << "[Crash] signal ").Dec(signal) << " code ").Dec(info->si_code));
-            if (signal == SIGSEGV || signal == SIGBUS)
+            if ((signal == SIGSEGV || signal == SIGBUS) && info->si_code > 0) // not sent by a process
             {
                 (out << " fault=0x").Hex(address);
                 CrashReport::WriteGuestAddress(out, address);
