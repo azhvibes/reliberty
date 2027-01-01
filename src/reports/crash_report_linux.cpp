@@ -118,7 +118,7 @@ namespace
     }
 
     // The file mapped at `address` and where its first mapping starts, from /proc/self/maps.
-    bool FindModule(uint64_t address, std::string_view& path, uint64_t& base)
+    bool FindModule(uint64_t address, std::string_view& path, uint64_t& base, bool* code = nullptr)
     {
         const auto hex = [](const char*& at)
         {
@@ -157,6 +157,8 @@ namespace
             {
                 path = file;
                 base = currentBase;
+                if (code != nullptr)
+                    *code = line.size() > size_t(text - line.data()) + 3 && text[3] == 'x'; // " r-xp"
                 return !file.empty();
             }
             at = end + 1;
@@ -206,6 +208,34 @@ namespace
             ((out << (i % 4 == 0 ? "\n" : "  ") << "x").Dec(i) << (i < 10 ? " =" : "=")).Hex(machine.regs[i], 16);
 #endif
         out << "\n";
+    }
+
+    // After a call to a wrong address the unwinder knows no way back. The return address is where the call
+    // left it, and the callers' are further up the stack, among leftovers of earlier calls.
+    void WriteStackScan(Writer& out, const File& exe, const ucontext_t* context)
+    {
+        out << "The address is not in any code. Return addresses found on the stack (some can be old):\n";
+#if defined(__x86_64__)
+        const auto* stack = reinterpret_cast<const uint64_t*>(context->uc_mcontext.gregs[REG_RSP]);
+#elif defined(__aarch64__)
+        const auto* stack = reinterpret_cast<const uint64_t*>(context->uc_mcontext.sp);
+        out << "  ";
+        WriteCode(out, exe, context->uc_mcontext.regs[30]);
+        out << "\n";
+#endif
+        for (int i = 0, found = 0; i < 1024 && found < 32; i++)
+        {
+            std::string_view path;
+            uint64_t base = 0;
+            bool code = false;
+            if (!FindModule(stack[i], path, base, &code) || !code)
+                continue;
+            out << "  ";
+            WriteCode(out, exe, stack[i]);
+            out << "\n";
+            out.Flush();
+            found++;
+        }
     }
 
     uint64_t CodeAddress(const ucontext_t* context)
@@ -312,8 +342,15 @@ namespace
             WriteCode(out, exe, CodeAddress(context));
             out << "\n\nCall stack:\n";
             out.Flush();
+            std::string_view path;
+            uint64_t base = 0;
+            bool code = false;
             void* frames[64];
-            const int count = backtrace(frames, 64);
+            int count = 0;
+            if (FindModule(CodeAddress(context), path, base, &code) && code)
+                count = backtrace(frames, 64);
+            else
+                WriteStackScan(out, exe, context);
             bool below = false; // the crashed function; above it is this handler
             for (int pass = 0; pass < 2 && !below; pass++)
                 for (int i = 0; i < count; i++)

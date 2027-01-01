@@ -28,6 +28,8 @@ crash() {
         throw) want='uncaught exception: test of the crash report' ;;
         stack) want='Overflow' ;;
     esac
+    # Who called the wrong address is what matters there.
+    [ "$kind" != null-call ] || grep -q 'PollTest' "$report" || { echo "FAIL $kind: no caller in $report"; return 1; }
     for text in "$want" 'Call stack:' 'Guest registers:\|Not a guest thread'; do
         grep -q -- "$text" "$report" || { echo "FAIL $kind: no \"$text\" in $report"; return 1; }
     done
