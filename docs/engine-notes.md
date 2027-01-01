@@ -2387,7 +2387,8 @@ empty before each cold run:
   reading the core clock through AMD's ADL (16 samples per run, 1.2-2.0 GHz, medians 1.74-1.80):
   GPU time times clock is 24.7 and 24.4 million cycles per frame with the libraries, 23.6 and 23.9
   without. The clock moves a lot within a run, so take the size as rough; the one run each on RADV
-  gave 3-5%. All runs hold 60 fps. Optimized pipelines linked in the background would remove this.
+  gave 3-5%. The runs in the table hold 60 fps outdoors with and without the libraries. Optimized
+  pipelines linked in the background should remove the cost (not tried).
 - The libraries cost 350-500 MB of private memory.
 - The sun shadows are there in all four runs (this needs the stencil fix above).
 - The one frame of 584-595 ms in three of the runs is the `time_scale` and profiling at the end of
