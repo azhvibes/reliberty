@@ -1505,7 +1505,7 @@ namespace XenosBridge
     static uint32_t g_taaUnionFramesMoving = 3; // the same while the camera moves (each reprojected on its own)
     static float g_taaDynamicBlend = 0.5f;  // history weight cap on characters and vehicles (< 0: off); dev: taa_dynamic
     static float g_taaSharpen = 0.6f;       // sharpening of the shown image, not of the history (0: none); dev: taa_sharpen
-    static bool g_taaRange = true;          // no clip where the image only repeats the jitter's cycle; dev: taa_range 0 turns it off
+    static bool g_taaRange = true;          // the test whether the image only repeats the jitter's cycle; dev: taa_range 0 turns it off
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
@@ -1622,7 +1622,7 @@ namespace XenosBridge
     // frames themselves took 27 texels a pixel, as much as the rest of the pass.
     static constexpr uint32_t TAA_BOX_RING = 4;
     static GuestTexture* g_taaBoxes[TAA_BOX_RING] = {};
-    // The range of values each pixel has shown over the jitter's last cycles (xenos_taa_ps), with the
+    // What each pixel showed in the eight phases of the jitter's last cycle (xenos_taa_ps), with the
     // history of the same index.
     static GuestTexture* g_taaRanges[2] = {};
     static uint32_t g_taaBoxIndex = 0;
@@ -1730,6 +1730,7 @@ namespace XenosBridge
         TaaView cur, prev;
         float halfPixelX, halfPixelY; // the composite draw's D3D9 half-pixel offset (NDC, see DrawArgs)
         float jitterX, jitterY;       // this frame's jitter, guest pixels (screen x right, y down)
+        uint32_t phase;               // its place in the jitter's cycle (0-7)
         bool reset;                   // no history this frame (first frame, scene cut, toggle)
         // Guest pixels from the top-left corner that the composite covers (its viewport within the
         // scissor). The EDRAM surface is square (1280x1280 at the screen's pitch): accumulating all
@@ -1756,7 +1757,7 @@ namespace XenosBridge
         float dynamicBlend;              // +316: history weight cap on characters and vehicles (< 0: off)
         uint32_t unionFramesMoving;      // +320: the same while the camera moves
         float sharpen;                   // +324: sharpening of the output (0: none)
-        uint32_t rangeDescriptor;        // +328: the range seen up to the last frame
+        uint32_t rangeDescriptor;        // +328: what the jitter's last cycle showed
         uint32_t padding;
     };
     static_assert(offsetof(TaaConstants, rangeDescriptor) == 328);
@@ -1923,7 +1924,7 @@ namespace XenosBridge
             s_shader = ::g_device->createShader(g_xenos_taa_ps_spirv, sizeof(g_xenos_taa_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
         const RenderFormat format = args.target->format;
         constexpr RenderFormat boxFormat = RenderFormat::R16G16B16A16_UINT;
-        constexpr RenderFormat rangeFormat = RenderFormat::R8G8B8A8_UINT;
+        constexpr RenderFormat rangeFormat = RenderFormat::R16G16B16A16_UINT;
         auto& pipelines = s_pipelines[format];
         if (pipelines.taa == nullptr)
         {
@@ -2095,7 +2096,7 @@ namespace XenosBridge
         constants.velocityReject = 64.0f;
         constants.jitterX = args.jitterX;
         constants.jitterY = args.jitterY;
-        constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u) | (g_taaRange ? 0u : 8u));
+        constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u) | (g_taaRange ? 0u : 8u) | (args.phase << 4));
         constants.width = int32_t(width);
         constants.height = int32_t(height);
         constants.currentDescriptor = current->descriptorIndex;
@@ -7227,7 +7228,8 @@ namespace XenosBridge
                     const bool jittered = g_taaJitterFrame == g_frameIndex;
                     TaaArgs taaArgs{ target, depth, curIt->second,
                         prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second,
-                        args.halfPixelX, args.halfPixelY, jittered ? g_taaFrameJitter[0] : 0.0f, jittered ? g_taaFrameJitter[1] : 0.0f, reset };
+                        args.halfPixelX, args.halfPixelY, jittered ? g_taaFrameJitter[0] : 0.0f, jittered ? g_taaFrameJitter[1] : 0.0f,
+                        g_taaFixedPhase >= 0 ? uint32_t(g_taaFixedPhase) & 7 : g_taaJitterIndex & 7, reset };
                     const auto extent = [](float viewportEnd, int32_t scissorEnd, uint32_t size)
                     {
                         const uint32_t end = viewportEnd > 0.0f ? uint32_t(std::ceil(viewportEnd)) : size;

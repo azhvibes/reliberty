@@ -19,8 +19,11 @@
 // - Characters and vehicles, which move on their own, are told from the game's material number in the
 //   G-buffer's stencil; their history weight is capped. Everywhere else the clip box also spans the
 //   last three frames' 3x3, each found by its own reprojection (see below).
-// - Where the image only flickers with the jitter's cycle (window grids on distant facades), which
-//   the range of values seen in the last cycles tells, the history is not clipped at all.
+// - Each pixel remembers what it showed in every phase of the jitter's last cycle. Where that only
+//   repeats (window grids on distant facades flicker with the jitter), the history is not clipped at
+//   all; where it does not, something changed, and no older frame's colours are let in. This is
+//   also what finds things that move without a material number or a depth of their own: the ad
+//   on a taxi's roof, a phone or gun in the hand, muzzle flashes.
 // - Output 0 is the new history, output 1 goes back into the composite target (so the resolve and
 //   present pick it up like the console's frame), output 2 is this frame's 3x3 box, output 3 the range of values seen. A copy of the composite output is passed as
 //   the current frame's colour (a render target cannot be sampled while it is bound).
@@ -49,7 +52,7 @@
 
 #define g_UnionFramesMoving vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320) // the same with the camera moving
 #define g_Sharpen vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 324) // sharpening of the output, not of the history
-#define g_RangeDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 328) // the range seen up to the last frame
+#define g_RangeDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 328) // what the last cycle showed
 #define g_BoxDescriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 304) // the last three frames' boxes
 
 #else
@@ -72,7 +75,7 @@ cbuffer SharedConstants : register(b2, space4)
     float g_DynamicBlend : packoffset(c19.w); // history weight cap on characters and vehicles (< 0: off)
     uint g_UnionFramesMoving : packoffset(c20); // the same while the camera moves
     float g_Sharpen : packoffset(c20.y); // sharpening of the output, not of the history
-    uint g_RangeDescriptor : packoffset(c20.z); // the range seen up to the last frame
+    uint g_RangeDescriptor : packoffset(c20.z); // what the last cycle showed
 };
 
 #define g_Reproject(FRAME, INDEX) g_ReprojectRows[(FRAME) * 4 + (INDEX)]
@@ -85,26 +88,28 @@ cbuffer SharedConstants : register(b2, space4)
 #define TAA_FLAG_RESET 1
 #define TAA_FLAG_DEBUG_VIEW 2
 #define TAA_FLAG_DEBUG_MOTION 4
-#define TAA_FLAG_NO_RANGE 8
+#define TAA_FLAG_NO_REPEAT 8
 
 // Frames in one cycle of the jitter (the bridge's Halton sequence).
 #define TAA_CYCLE 8
-// Depth (reversed, 0.05 / distance in metres) beyond which the union takes any older box: ~90 m.
-#define TAA_FAR_DEPTH 0.0005
+// Frames without a change after which the previous frames' boxes count again (the three of them, and this one).
+#define TAA_CALM 4
+// The history's weight grows as 1/2, 2/3, 3/4 ... after a change, up to this many frames.
+#define TAA_MAX_COUNT 31
 
 struct PSOutput
 {
     float4 history : SV_Target0; // the new history; alpha: see HistoryAlpha
     float4 color : SV_Target1;   // back into the composite target
     uint4 box : SV_Target2;      // this pixel's 3x3, for the next frames' clip box (PackBox)
-    uint4 range : SV_Target3;    // the range of the 3x3's mean luma: last cycle's xy, this cycle's zw so far
+    uint4 range : SV_Target3;    // the 3x3's mean luma in each phase of the jitter's last cycle, two in each channel
 };
 
-// The history's alpha: 1 where a character or vehicle was, plus twice the age of the range (frames:
-// below one cycle it is being learnt, below two it has yet to repeat, then it is trusted).
-float HistoryAlpha(bool dynamic, uint age)
+// The history's alpha: bit 0 where a character or vehicle was, bits 1-4 the frames since the image last
+// changed (see the repeat test), bits 5-9 the frames the history holds since it was last clipped.
+float HistoryAlpha(bool dynamic, uint calm, uint count)
 {
-    return float(age * 2 + (dynamic ? 1 : 0));
+    return float(count * 32 + min(calm, 15) * 2 + (dynamic ? 1 : 0));
 }
 
 // p is homogeneous: the unprojected point has w != 1 (the inverse of a projection), so the
@@ -335,7 +340,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
     output.history = float4(curFiltered.rgb, 0.0);
     const float3 mean = m1 / 9.0;
     const uint meanLuma = uint(saturate(mean.x) * 255.0 + 0.5);
-    output.range = meanLuma; // nothing seen before this frame
+    output.range = meanLuma * 257; // nothing seen before this frame: the same in every phase
 
     const uint flags = uint(g_Params.w);
     bool used = false;
@@ -382,9 +387,10 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // box is read where this pixel's world position was in that frame: far wires,
             // poles and railings are exactly what flickers while walking or turning.
             // Only a box with a surface nearer than this pixel counts, which is what a missed line
-            // leaves in it (or any box far away, where a trail is a pixel or two long). Any box did at first, and what changes without moving geometry stayed
+            // leaves in it. Any box did at first, and what changes without moving geometry stayed
             // for three frames: the shadow and the brake lights' glow under a passing car trailed
-            // it in three steps.
+            // it in three steps. And none counts where the image changed in the last frames (the
+            // repeat test below): a phone in the hand has the material of the scenery.
             // Characters and vehicles (MovesOnItsOwn; the game's own motion blur reads the
             // same stencil) move on their own, which the camera
             // reprojection cannot follow: their history is last frame's pose. Clipped into the 3x3
@@ -401,47 +407,30 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // What the union cannot tell from a change is detail finer than a pixel on the surface
             // itself: the window grids of distant towers hit a light or a dark line depending on the
             // jitter, without anything nearer there, and went through the whole swing every
-            // cycle. But they repeat: the mean of the 3x3 stays within the range it had over the
-            // jitter's last cycle, and that range is the same cycle after cycle. Where it is, nothing
-            // changes here and the history is taken as it is. A shadow, a light or a car leaves the
-            // range at once, and it is learnt again over the next two cycles, so that they don't
-            // trail. A single cycle was not enough: one that went by while the glow of a tail
-            // light faded held all its values, and the glow stayed.
+            // cycle. But they repeat: the mean of the 3x3 is what it was in the same phase one cycle
+            // ago. Where that held for a whole cycle nothing changes here, and the history is taken as
+            // it is. Where it does not hold something changed, whatever it is: also what the
+            // stencil and the depth do not show, like the see-through ad on a taxi's roof, which has
+            // those of the street behind it. (The range of the values over the last two cycles was not
+            // enough: automatic fire held it open, and the flash was averaged away, then lingered.)
             bool steady = false;
-            uint age = 0;
-            if ((flags & TAA_FLAG_NO_RANGE) == 0)
+            uint calm = TAA_CALM;
+            if ((flags & TAA_FLAG_NO_REPEAT) == 0)
             {
-                uint4 range = g_UintTexture2DDescriptorHeap[g_RangeDescriptor].Load(int3(previousP, 0));
-                age = previousAlpha >> 1;
-                const bool known = age >= TAA_CYCLE; // a whole cycle has been seen
-                if (known && (meanLuma + 2 < range.x || meanLuma > range.y + 2))
-                {
-                    range = meanLuma;
-                    age = 0;
-                }
-                else
-                {
-                    // A parked car holds as still as a wall; people never quite do.
-                    const bool parked = moving && velocity < 0.5 && (stencil.Load(int3(p, 0)).r & 7) == 2;
-                    steady = age >= 2 * TAA_CYCLE && (!moving || parked);
-                    // In motion the pixel comes from between those of the last frame: a little wider.
-                    const float widen = 0.25 * saturate(velocity * 2.0);
-                    const uint low = uint(saturate(lerp(mean.x, lo.x, widen)) * 255.0 + 0.5);
-                    const uint high = uint(saturate(lerp(mean.x, hi.x, widen)) * 255.0 + 0.5);
-                    if (!known)
-                        range.xy = uint2(min(range.x, low), max(range.y, high));
-                    range.zw = uint2(min(range.z, low), max(range.w, high));
-                    age++;
-                    if (age % TAA_CYCLE == 0)
-                    {
-                        const float tolerance = 1.0 + 0.25 * (float(range.y) - float(range.x));
-                        const bool repeated = age > TAA_CYCLE && abs(float(range.z) - float(range.x)) <= tolerance &&
-                            abs(float(range.w) - float(range.y)) <= tolerance;
-                        range = uint4(range.zw, 255, 0);
-                        age = repeated ? 2 * TAA_CYCLE : TAA_CYCLE;
-                    }
-                }
-                output.range = range;
+                uint4 seen = g_UintTexture2DDescriptorHeap[g_RangeDescriptor].Load(int3(previousP, 0));
+                const uint4 seenLow = seen & 255, seenHigh = seen >> 8;
+                const uint4 least = min(seenLow, seenHigh), most = max(seenLow, seenHigh);
+                const float swing = float(max(max(most.x, most.y), max(most.z, most.w))) - float(min(min(least.x, least.y), min(least.z, least.w)));
+                const uint phase = (flags >> 4) & 7, channel = phase >> 1;
+                const uint before = (phase & 1) != 0 ? seenHigh[channel] : seenLow[channel];
+                // In motion the pixel comes from between those of the last frames.
+                const float tolerance = 3.0 + 0.25 * swing + 0.5 * saturate(velocity * 2.0) * (hi.x - lo.x) * 255.0;
+                calm = abs(float(meanLuma) - float(before)) <= tolerance ? min(((previousAlpha >> 1) & 15) + 1, 15) : 0;
+                seen[channel] = (phase & 1) != 0 ? seenLow[channel] + meanLuma * 256 : seenHigh[channel] * 256 + meanLuma;
+                output.range = seen;
+                // A parked car holds as still as a wall; people never quite do.
+                const bool parked = moving && velocity < 0.5 && (stencil.Load(int3(p, 0)).r & 7) == 2;
+                steady = calm >= TAA_CYCLE && (!moving || parked);
             }
             if (steady)
                 moving = false;
@@ -449,7 +438,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
             float3 unionLo = clipLo, unionHi = clipHi;
             // The union only widens the box: where the history fits this frame's already, it would
             // change nothing (most of the image).
-            if (!moving && !steady && (any(histRaw < clipLo) || any(histRaw > clipHi)))
+            if (!moving && !steady && calm >= TAA_CALM && (any(histRaw < clipLo) || any(histRaw > clipHi)))
             {
                 const bool still = velocity < 0.5;
                 const uint unionFrames = still ? g_UnionFrames : min(g_UnionFrames, g_UnionFramesMoving);
@@ -467,14 +456,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
                     // Nothing nearer than this pixel was there: no line was missed.
                     const float expected = clip.z / max(clip.w, 1e-6) * g_CurZScale.x + g_CurZScale.y;
                     if (occluder <= expected * 1.1 + 1e-5)
-                    {
-                        if (expected < TAA_FAR_DEPTH)
-                        {
-                            unionLo = min(unionLo, frameLo);
-                            unionHi = max(unionHi, frameHi);
-                        }
                         continue;
-                    }
                     // Something nearer was: a wire this frame's jitter missed, or a pole that has moved on and uncovered this pixel, whose colour
                     // would stay as a ghost beside it. A wire that is still here was, at its own
                     // depth, where it was found; the pole was not. Then the whole box is left
@@ -497,7 +479,15 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // history, so moving content does not ghost.
             const float clipped = saturate(length(hist - histRaw) / max(length(unionHi - unionLo) * 0.5, 1e-4));
             const float weak = moving ? 1.0 : saturate(max(velocity, clipped));
-            const float blend = moving ? min(g_Params.y, g_DynamicBlend) : lerp(g_Params.y, min(g_Params.y, 0.88), weak);
+            float blend = moving ? min(g_Params.y, g_DynamicBlend) : lerp(g_Params.y, min(g_Params.y, 0.88), weak);
+            // A history that was clipped by more than a few levels showed something else: clipping
+            // only brings it to the nearest colour of the 3x3, and at the weights above that
+            // remainder hung in the air for a while, like smoke behind a car. So the average
+            // starts over, and the new frames replace it at once.
+            const float changed = moving ? 1.0 : saturate((length(hist - histRaw) * 255.0 - 4.0) / 16.0);
+            const uint count = min(uint(float(previousAlpha >> 5) * (1.0 - changed)) + 1, TAA_MAX_COUNT);
+            if (count < TAA_MAX_COUNT)
+                blend = min(blend, float(count) / float(count + 1));
             const float3 curY = lerp(curRawY, RgbToYCoCg(curFiltered.rgb), weak);
 
             // Luminance-weighted blend (Karis): a single bright sample cannot dominate the
@@ -505,7 +495,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float wCur = (1.0 - blend) / (1.0 + max(curY.x, 0.0));
             const float wHist = blend / (1.0 + max(hist.x, 0.0));
             const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
-            output.history = float4(max(YCoCgToRgb(blended), 0.0), HistoryAlpha(dynamic, age));
+            output.history = float4(max(YCoCgToRgb(blended), 0.0), HistoryAlpha(dynamic, calm, count));
 
             // The averaged image lacks the edge contrast that aliasing gave it: sharpen what is
             // shown, by the history's own detail (the current frame's would flicker with the

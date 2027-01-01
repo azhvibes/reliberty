@@ -2675,7 +2675,7 @@ camera still, by up to 70 levels and exactly every 8 frames: 213 160 162 229 216
 - **Cause 2, the sharpening.** Its limit was the clip box, which jumps with the jitter: the shown image flickered
   about twice as much as the history. `taa_record` saved the history, so the recordings did not show it;
   now it saves the image shown.
-- **Fix: the range seen.** What only repeats is told from what changes by the 3x3's mean luma. An RGBA8 target
+- **First fix, replaced in the next section: the range seen.** What only repeats is told from what changes by the 3x3's mean luma. An RGBA8 target
   keeps its range over the jitter's last cycle and over the current one, the history's alpha counts the
   frames. Within the range, and with two cycles in a row that agree, the history is not clipped. Outside it
   the range is learnt again. Parked cars count while the camera is still; people never do.
@@ -2693,3 +2693,32 @@ camera still, by up to 70 levels and exactly every 8 frames: 213 160 162 229 216
   of this street: still 0.88 -> 0.12 %, walking 1.39 -> 0.33 %. Traffic moves these by about 0.5 points between runs.
 - **Cost.** None measurable: 1.78 ms at 1x and 6.7 ms at 2x before and after (the same iGPU); 8 bytes a pixel more.
 - **Still there.** Near detail while walking or turning improves little: the phases there never repeat exactly.
+
+## Temporal AA ghosts of what has no material of its own (2027-01-01)
+
+With the two sections above in place, a taxi's lit roof ad left copies of itself behind, like smoke, and automatic
+fire left a ghost of its flash, with a dark hole in the next flash. The pass before them did not show this, because it took
+the whole screen for a character and kept little history anywhere.
+
+- **What the stencil and the depth miss.** The roof ad and car windows are blended: their pixels have the depth and the
+  material of the street behind them. The phone and the gun in a hand are drawn with the material of the scenery
+  (0), not that of a pedestrian. Flashes, sparks and smoke have neither.
+- **Cause 1, roof ad.** Beyond 90 m any older box counted in the union. The ad has the depth of the distant street,
+  so three frames of it stayed allowed behind the taxi, and the street's colours in the ad itself.
+- **Cause 2, phone and gun.** With the camera still, the union's test whether a nearer surface is still there
+  always passes (it only sees parallax): three copies beside the hand.
+- **Cause 3, flash.** A flash every 5-6 frames keeps the range seen open from black to white, two cycles agree,
+  and the pixel counted as steady: the flash was averaged away and then stayed.
+- **Fix, the repeat test.** Instead of a range, an RGBA16_UINT target keeps the 3x3's mean luma in each of the jitter's
+  eight phases. The same value as one cycle ago (within 3 levels and a quarter of the cycle's swing, more in motion)
+  for eight frames: steady, the history is not clipped. Another value: something changed, and no older box
+  counts for the next four frames. The 90 m rule is gone.
+- **Fix, the average starts over.** A history clipped by more than 4 levels (fully from 20) loses its weight, which then
+  grows as 1/2, 2/3, 3/4. Clipping alone left the nearest colour of the 3x3 there, fading at 0.88-0.97 a frame.
+- **Measured** in the game at 1x. Pixels that changed lately and are over 40 levels off the current image's 3x3 mean:
+  gunfire at night 4.01 -> 0.02 %, by day 0.96 -> 0.02 %, the taxi crossing the street 0.09 -> 0.01 %. Pixels
+  over 25 levels outside the current 5x5, new pass against the old rule replayed on the same frames: driving 296 -> 2,
+  shooting while turning 1031 -> 39. What is left is thin detail that one phase misses, and a few pixels for one frame after a flash.
+- **Flicker**, same frames, share of the changes over 8 levels (the original pass in brackets): street still
+  0.14 -> 0.14 % (22.6), walking 2.04 -> 2.44 % (14.4), driving 5.10 -> 5.50 % (13.0). The price of the 90 m rule.
+- **Cost.** 1.80 ms at 1x and 6.3 ms at 2x, as before; 8 bytes a pixel more for the two targets.
