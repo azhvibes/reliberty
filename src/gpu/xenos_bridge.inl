@@ -1462,7 +1462,7 @@ namespace XenosBridge
             (postFx >= 26 && postFx <= 29) || // the episodes', with film grain
             postFx == 31)                     // the episodes', without bloom, with motion blur
             return { 1, 2, true };
-        if (postFx == 30)                     // the episodes', without bloom and depth of field
+        if (postFx == 30)                     // the episodes', without bloom or depth of field
             return { -1, 1, true };
         if (postFx == 22)                     // PS_Simple
             return { 1, -1, true };
@@ -1782,6 +1782,28 @@ namespace XenosBridge
     // into a history, reprojected from the scene depth with the matrices the scene draws used.
     // Written back in place, so the resolve and the present pass pick it up unchanged.
     // ---------------------------------------------------------------------------------------
+    // The film grain of The Lost and Damned (Display > Noise): its composites (26-29) add noise, new in
+    // every frame, before the tone map, and the accumulation averaged it away. So while temporal AA runs
+    // the composite draws without it, and the pass puts it on the image it shows, not on the history.
+    // With the option off the game draws another composite or a strength of 0, and there is none.
+    struct TaaGrain
+    {
+        GuestTexture* noise = nullptr; // null: no grain
+        GuestTexture* luminance;       // the adapted luminance (1x1)
+        float offsetX, offsetY;        // NoiseParams.xy
+        float strength;                // before the division by the adapted luminance
+        float desaturation, gamma;     // deSatContrastGamma.xz
+        float colorCorrect[3], colorShift[4];
+    };
+    static float g_taaGrainStrength = 0.0f; // NoiseParams.z taken out of this frame's composite
+    static uint32_t g_taaGrainFrame = ~0u;  // the frame it was taken out in
+    // First constant of a grain composite's ToneMapParams, deSatContrastGamma, ColorCorrect, ColorShift
+    // and NoiseParams, which follow one another; 0 for any other shader.
+    static uint32_t GrainRegister(int32_t postFx)
+    {
+        return postFx == 26 || postFx == 28 ? 212 : postFx == 27 || postFx == 29 ? 217 : 0;
+    }
+
     struct TaaArgs
     {
         GuestSurface* target;  // the composite's render target (FB0, R16G16B16A16_FLOAT on the host)
@@ -1795,6 +1817,7 @@ namespace XenosBridge
         // scissor). The EDRAM surface is square (1280x1280 at the screen's pitch): accumulating all
         // of it shaded and copied 3840x3840 at 4K, 44 % of it rows below the screen.
         uint32_t width, height;
+        TaaGrain grain;
     };
 
     // Layout of the pass's constants (SharedConstants root descriptor; see xenos_taa_ps).
@@ -1817,8 +1840,17 @@ namespace XenosBridge
         uint32_t unionFramesMoving;      // +320: the same while the camera moves
         float sharpen;                   // +324: sharpening of the output (0: none)
         uint32_t rangeDescriptor;        // +328: what the jitter's last cycle showed
-        uint32_t padding;
+        float grainStrength;             // +332: film grain on the shown image (0: none), see TaaGrain
+        float grainOffsetX, grainOffsetY; // +336
+        uint32_t grainDescriptor, luminanceDescriptor; // +344
+        float grainColorCorrect[3], grainGamma; // +352
+        float grainColorShift[4];        // +368
+        float grainDesaturation;         // +384
+        uint32_t padding[3];
     };
+    static_assert(offsetof(TaaConstants, grainOffsetX) == 336);
+    static_assert(offsetof(TaaConstants, grainColorCorrect) == 352);
+    static_assert(offsetof(TaaConstants, grainDesaturation) == 384);
     static_assert(offsetof(TaaConstants, rangeDescriptor) == 328);
     static_assert(offsetof(TaaConstants, curXScale) == 192);
     static_assert(offsetof(TaaConstants, prevXScale) == 224);
@@ -2153,6 +2185,20 @@ namespace XenosBridge
         constants.sharpen = g_taaSharpen;
         constants.rangeDescriptor = rangeOld->descriptorIndex;
         constants.velocityReject = 64.0f;
+        if (const TaaGrain& grain = args.grain; grain.noise != nullptr)
+        {
+            constants.grainStrength = grain.strength;
+            constants.grainOffsetX = grain.offsetX;
+            constants.grainOffsetY = grain.offsetY;
+            constants.grainDescriptor = grain.noise->descriptorIndex;
+            constants.luminanceDescriptor = grain.luminance->descriptorIndex;
+            std::copy_n(grain.colorCorrect, 3, constants.grainColorCorrect);
+            std::copy_n(grain.colorShift, 4, constants.grainColorShift);
+            constants.grainGamma = grain.gamma;
+            constants.grainDesaturation = grain.desaturation;
+            AddBarrier(grain.noise, RenderTextureLayout::SHADER_READ);
+            AddBarrier(grain.luminance, RenderTextureLayout::SHADER_READ);
+        }
         constants.jitterX = args.jitterX;
         constants.jitterY = args.jitterY;
         constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u) | (g_taaRange ? 0u : 8u) | (args.phase << 4));
@@ -6432,6 +6478,18 @@ namespace XenosBridge
                 }
             }
         }
+        // The film grain, when temporal AA will put it on afterwards (TaaGrain). Whether it runs is only
+        // known further below: it does when it did in the last frame, and where that is wrong one
+        // frame has no grain.
+        if (const uint32_t reg = g_temporalAA && g_taaLastFrame + 1 == g_frameIndex ? GrainRegister(PostFxShader(ps)) : 0; reg != 0)
+        {
+            const uint32_t noise = reg + 4;
+            g_taaGrainStrength = RegF(SHADER_CONSTANT_ALU + (256 + noise) * 4 + 2);
+            g_taaGrainFrame = g_frameIndex;
+            g_device->pixelShaderFloatConstants[noise * 4 + 2] = 0;
+            dirtyConstants.pixel |= 1ull << (noise / 4);
+            g_psConstRestoreBlocks.push_back(noise / 4);
+        }
         // Debug A/B: <debug dir>/ps_const, lines "<ps name substring> c<register>.<xyzw>=<value>" (e.g.
         // "rage_postfx/13 c212.x=0"), re-read every 30 frames: overrides pixel shader constants of
         // matching draws (restored for the next draw).
@@ -7300,6 +7358,33 @@ namespace XenosBridge
                     };
                     taaArgs.width = extent(args.viewport.x + args.viewport.width, args.scissor.right, target->width);
                     taaArgs.height = extent(args.viewport.y + args.viewport.height, args.scissor.bottom, target->height);
+                    if (const uint32_t reg = GrainRegister(postFx); reg != 0 && g_taaGrainFrame == g_frameIndex && g_taaGrainStrength != 0.0f)
+                    {
+                        const auto constant = [&](uint32_t offset, uint32_t component) { return RegF(SHADER_CONSTANT_ALU + (256 + reg + offset) * 4 + component); };
+                        GuestTexture* noise = g_boundTextures[3];
+                        GuestTexture* luminance = g_boundTextures[5];
+                        if (uintptr_t(noise) > 1 && uintptr_t(luminance) > 1)
+                        {
+                            TaaGrain& grain = taaArgs.grain;
+                            grain.noise = noise;
+                            grain.luminance = luminance;
+                            grain.offsetX = constant(4, 0);
+                            grain.offsetY = constant(4, 1);
+                            grain.strength = g_taaGrainStrength * 1.1f * RegF(SHADER_CONSTANT_ALU + (256 + 208) * 4) * constant(0, 1); // Exposure, ToneMapParams.y
+                            grain.desaturation = constant(1, 0);
+                            grain.gamma = constant(1, 2);
+                            for (uint32_t i = 0; i < 3; i++)
+                                grain.colorCorrect[i] = constant(2, i);
+                            for (uint32_t i = 0; i < 4; i++)
+                                grain.colorShift[i] = constant(3, i);
+                        }
+                        static bool s_logged = false;
+                        if (!std::exchange(s_logged, true))
+                            LOGF_IMPL(Utility, "Xenos", "temporal AA: film grain {} (noise {}x{}, strength {}, gamma {}, desaturation {}, shift {})",
+                                taaArgs.grain.noise != nullptr ? "on the shown image" : "left out, inputs missing",
+                                uintptr_t(noise) > 1 ? noise->width : 0, uintptr_t(noise) > 1 ? noise->height : 0,
+                                g_taaGrainStrength, constant(1, 2), constant(1, 0), constant(3, 3));
+                    }
                     auto& taaCmd = queue.enqueue();
                     taaCmd.type = RenderCommandType::XenosTaa;
                     taaCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&taaArgs, sizeof(taaArgs));

@@ -53,6 +53,12 @@
 #define g_UnionFramesMoving vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320) // the same with the camera moving
 #define g_Sharpen vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 324) // sharpening of the output, not of the history
 #define g_RangeDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 328) // what the last cycle showed
+#define g_GrainStrength vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 332) // film grain on the shown image (0: none)
+#define g_GrainOffset vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 336)
+#define g_GrainDescriptors vk::RawBufferLoad<uint2>(g_PushConstants.SharedConstants + 344) // x: the noise, y: the adapted luminance
+#define g_GrainColorCorrect vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 352) // ColorCorrect.xyz, gamma
+#define g_GrainColorShift vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 368) // ColorShift
+#define g_GrainDesaturation vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 384) // deSatContrastGamma.x
 #define g_BoxDescriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 304) // the last three frames' boxes
 
 #else
@@ -76,6 +82,12 @@ cbuffer SharedConstants : register(b2, space4)
     uint g_UnionFramesMoving : packoffset(c20); // the same while the camera moves
     float g_Sharpen : packoffset(c20.y); // sharpening of the output, not of the history
     uint g_RangeDescriptor : packoffset(c20.z); // what the last cycle showed
+    float g_GrainStrength : packoffset(c20.w); // film grain on the shown image (0: none)
+    float2 g_GrainOffset : packoffset(c21);
+    uint2 g_GrainDescriptors : packoffset(c21.z); // x: the noise, y: the adapted luminance
+    float4 g_GrainColorCorrect : packoffset(c22); // ColorCorrect.xyz, gamma
+    float4 g_GrainColorShift : packoffset(c23);
+    float g_GrainDesaturation : packoffset(c24); // deSatContrastGamma.x
 };
 
 #define g_Reproject(FRAME, INDEX) g_ReprojectRows[(FRAME) * 4 + (INDEX)]
@@ -128,6 +140,48 @@ float3 RgbToYCoCg(float3 c)
 float3 YCoCgToRgb(float3 c)
 {
     return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+// The composite's last steps (rage_postfx_e2/26-29): from the tone-mapped colour x with the luma
+// Y = dot(x, GRAIN_LUMA) to the screen's,
+//   2 * ColorCorrect * lerp(Y * shift, lerp(Y, x, desaturation), saturate(Y * shift.w)) * saturate(Y)^(gamma - 1),
+// with shift = ColorShift.xyz * ColorShift.w. The grain is a grey added to x, so it changes Y only.
+#define GRAIN_LUMA float3(0.2125, 0.7154, 0.0721)
+
+// The film grain of The Lost and Damned on a finished colour: the Y it came from, by Newton's method on
+// logarithms (the luma is between two powers of Y, nearly a line there), and the same steps again with the grain.
+float3 AddGrain(float3 color, int2 p)
+{
+    Texture2D<float4> noise = g_Texture2DDescriptorHeap[g_GrainDescriptors.x];
+    uint noiseWidth, noiseHeight;
+    noise.GetDimensions(noiseWidth, noiseHeight);
+    const int2 noiseSize = int2(noiseWidth, noiseHeight);
+    const float2 uv = frac((float2(p) + 0.5) / float2(g_Size.xy) * float2(3.2, 1.8) + g_GrainOffset);
+    const float2 texel = uv * float2(noiseSize) - 0.5;
+    const int2 t = int2(floor(texel));
+    const float2 f = texel - float2(t);
+    const int2 a = (t + noiseSize) % noiseSize, b = (t + 1) % noiseSize;
+    const float n = lerp(lerp(noise.Load(int3(a, 0)).z, noise.Load(int3(b.x, a.y, 0)).z, f.x),
+        lerp(noise.Load(int3(a.x, b.y, 0)).z, noise.Load(int3(b, 0)).z, f.x), f.y);
+    const float grain = (n - 0.5) * g_GrainStrength / max(g_Texture2DDescriptorHeap[g_GrainDescriptors.y].Load(int3(0, 0, 0)).x, 1e-6);
+
+    const float3 unit = 2.0 * max(g_GrainColorCorrect.xyz, 1e-4);
+    const float power = g_GrainColorCorrect.w - 1.0;
+    const float3 shift = g_GrainColorShift.xyz * g_GrainColorShift.w;
+    const float shiftLuma = dot(shift, GRAIN_LUMA);
+    const float3 graded = max(color, 0.0) / unit;
+    const float target = max(dot(graded, GRAIN_LUMA), 1e-5);
+    float y = target;
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        const float luma = y * lerp(shiftLuma, 1.0, saturate(y * g_GrainColorShift.w)) * pow(saturate(y), power);
+        y = clamp(y * pow(target / max(luma, 1e-7), 1.0 / max(1.0 + (y < 1.0 ? power : 0.0), 0.2)), 1e-5, 64.0);
+    }
+    const float weight = max(saturate(y * g_GrainColorShift.w), 1e-5);
+    const float3 chroma = (graded / pow(saturate(y), power) - lerp(y * shift, y.xxx, weight)) / weight;
+    const float grainy = max(y + grain, 0.0);
+    return max(unit * lerp(grainy * shift, grainy + chroma, saturate(grainy * g_GrainColorShift.w)) * pow(max(saturate(grainy), 1e-6), power), 0.0);
 }
 
 // Bicubic (cardinal spline) over the 4x4 texels around px (manual loads, no sampler descriptor
@@ -514,6 +568,9 @@ PSOutput shaderMain(in float4 position : SV_Position)
             used = true;
         }
     }
+
+    if (g_GrainStrength != 0.0)
+        output.color.rgb = AddGrain(output.color.rgb, p);
 
     // Debug view (live file taa = 2): green where the history was used, red where it was not.
     if ((flags & TAA_FLAG_DEBUG_VIEW) != 0)

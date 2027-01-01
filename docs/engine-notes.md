@@ -2743,8 +2743,15 @@ Neither the edge blending nor temporal AA did anything in Episodes from Liberty 
   (`PS_GTACompositeNoise` ..., The Lost and Damned), and 30-31, without bloom (`PS_GTACompositeNoBloomE2`, `...MBNoBloomE2`,
   seen in The Ballad of Gay Tony). `GetFinalComposite` has their input slots.
 - **30 takes no depth.** The fog pass just before it (21, slot 0) does, so its texture is remembered for the frame.
-- **Film grain.** It is added before the tone map, new in every frame, so temporal AA averages it away: on a flat wall
-  the change from frame to frame drops from 2.6 to 0.17 levels. Keeping it would mean adding it after the accumulation.
+- **Film grain.** It is added before the tone map, new in every frame, so temporal AA averaged it away: on a flat wall
+  the change from frame to frame dropped from 2.6 to 0.17 levels. Now the composite draws with `NoiseParams.z` = 0
+  while temporal AA runs, and the pass puts the same noise on the image it shows, not on the history (`TaaGrain`,
+  `AddGrain`): `(noise.z - 0.5) * 1.1 * NoiseParams.z * Exposure * ToneMapParams.y / adapted luminance` is a grey added to
+  the tone-mapped colour, so the shown colour is taken back to its luma before the grading, and graded again with the
+  grain. Against the composite's own formula at most 1 level off; on the wall 2.16 levels per frame, the composite's
+  own grain 2.17, with the same grain size. About 0.3 ms at 1x on a laptop iGPU (Radeon, Phoenix).
+- **Display > Noise Effect** (`PREF_EPISODIC_NOISE_FILTER`, The Lost and Damned only) decides: off, nothing is added.
+  Checked both ways in the menu and after a restart. The game saves it in the profile settings when the menu closes.
 - **Checked** in both episodes at 720p: the materials are GTA IV's, no frame without its inputs while moving and while
   switching the scale and temporal AA; held rifle fire at 60 fps in The Ballad of Gay Tony, 121 pixels over 40 levels
   off in the worst frame.
