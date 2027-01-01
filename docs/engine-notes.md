@@ -2797,9 +2797,12 @@ Single frames of 130-230 ms on a Windows machine, otherwise at a steady 60 fps, 
   records of new pipelines from the render thread, for a thread of its own. A write held up for 50 ms or more leaves
   `[Disk] held up a write for N ms` in the log. Exits call `os::file_writer::Flush`; a crash without a handler can
   lose the lines of its last moment.
-- **The log alone was not it.** With only that change the Windows machine still had frames of 169 and 143 ms at the
-  commits, and Linux with every file access held up for 150 ms every 10 s still had 152 ms each time. With both changes
-  Linux has 24 ms at most outdoors (720p, `walk-out2`), and only the writer thread is held up.
+- **Measured on Windows** (4K, `walk-out2`), slowest frame of the 300 around a commit in a quiet stretch: 130 ms before,
+  143 ms with only the log change, 30 ms with both, with the disk held up for 115-138 ms in all three. The first commit
+  of each run fell among the shader compiles of an empty driver cache (frames of 170-190 ms with or without a commit),
+  so its maximum says nothing; with both changes it added no time to its 300 frames.
+- **Measured on Linux** with every file access held up for 150 ms every 10 s (720p): 152 ms each time with only the log
+  change, 24 ms at most outdoors with both, and only the writer thread held up.
 - **How to find such calls:** an `LD_PRELOAD` library that holds up `open`, `stat`, `fopen`, ... in the game's folders for
   a moment and logs thread and path. Delaying only the output one suspects hides the others.
 - **Still on the calling thread:** the few `fprintf(stderr, ...)` lines (`[Heap] physical` every 15 s or more), a live file
