@@ -24,7 +24,10 @@ It holds:
 
 - A log that ends with `Ended normally` is one of a run that was quit. Without that line and without
   `crash.txt` the game was killed, or hung and was ended by the user.
-- The 10 newest runs are kept, and the 5 newest crashes beyond those.
+- **Keep logs** in PC settings > General (`KeepLogs` under `[System]`, default 10) is how many runs are
+  kept. When there are that many, the oldest are removed before a new one is made. `-1` (All) removes
+  none; `0` (Off) writes no logs and no crash reports, and on Windows leaves a crash to the system's own
+  error reporting. What is there already stays when it is turned off.
 - The home folder is written as `~` and the user's name in other paths as `<user>`. `crash.dmp` is not
   cleaned: it can contain paths.
 - Windows: with stderr sent to a file or pipe, what libraries print goes there and not into the log.

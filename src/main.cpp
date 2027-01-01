@@ -357,7 +357,8 @@ int main(int argc, char *argv[])
         LOGN_WARNING("OS does not support registry.");
 
     os::logger::Init();
-    RunLog::Start(g_game.id);
+    Config::LoadEarly(Config::KeepLogs);
+    RunLog::Start(g_game.id, Config::KeepLogs);
     CrashReport::Install();
     RunLog::WriteSystem();
 

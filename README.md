@@ -154,7 +154,8 @@ After a crash, **Open the report's folder** in the window that appears takes you
 Windows press Win+R and enter `%LOCALAPPDATA%\reliberty\logs` (`AppData` is hidden in Explorer); on Linux
 open `~/.local/share/reliberty/logs` in the file manager. Put the folder of the run that went wrong in a
 zip file and attach it to your [issue](https://github.com/azhvibes/reliberty/issues). Nothing is sent by
-itself; [what is in it](docs/debugging.md#logs-and-crash-reports).
+itself; [what is in it](docs/debugging.md#logs-and-crash-reports). The last 10 runs are kept; **Keep logs**
+in PC settings > General changes that or turns logs off.
 
 `--skip-intro` (or **Skip intro** in PC settings > General, `SkipIntro = true` under `[System]`)
 goes straight from the start to loading the save. `--episode tlad` or `--episode tbogt` starts

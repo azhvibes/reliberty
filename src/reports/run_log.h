@@ -13,9 +13,10 @@
 
 namespace RunLog
 {
-    // Creates this run's folder, removes old ones and takes over stderr: what libraries print there
-    // (Vulkan errors above all) goes to the log too. Without it (the launcher) nothing is written.
-    void Start(std::string_view gameId);
+    // Removes the oldest runs so that `keep` are left with this one (negative: removes none), creates this
+    // run's folder and takes over stderr: what libraries print there (Vulkan errors above all) goes to the
+    // log too. Without it (the launcher), or with `keep` 0, nothing is written.
+    void Start(std::string_view gameId, int keep);
 
     // This run's folder; empty when it was not started or could not be made.
     const std::filesystem::path& Folder();

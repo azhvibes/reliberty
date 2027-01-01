@@ -312,16 +312,15 @@ void CrashReport::InitThread()
 
 void CrashReport::Install()
 {
+    if (RunLog::Folder().empty())
+        return; // nowhere to write to: a crash is left to Windows' own error reporting
     const auto copy = [](wchar_t (&to)[1024], const std::filesystem::path& path)
     {
         if (path.native().size() < 1024)
             wmemcpy(to, path.c_str(), path.native().size() + 1);
     };
-    if (!RunLog::Folder().empty())
-    {
-        copy(g_reportPath, std::filesystem::absolute(RunLog::Folder()) / "crash.txt");
-        copy(g_dumpPath, std::filesystem::absolute(RunLog::Folder()) / "crash.dmp");
-    }
+    copy(g_reportPath, std::filesystem::absolute(RunLog::Folder()) / "crash.txt");
+    copy(g_dumpPath, std::filesystem::absolute(RunLog::Folder()) / "crash.dmp");
     GetModuleFileNameW(nullptr, g_exePath, 1023);
     // Windows' own, not one somebody put beside the game.
     if (const HMODULE library = LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))

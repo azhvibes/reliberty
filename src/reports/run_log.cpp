@@ -30,7 +30,6 @@ namespace
 {
     // A run keeps its first kPart bytes, then the newest kPart to 2 * kPart in two files used in turn.
     constexpr size_t kPart = 8u << 20;
-    constexpr size_t kKeepRuns = 10, kKeepCrashes = 5;
 
     std::mutex g_mutex;
     fs::path g_folder;
@@ -208,16 +207,14 @@ namespace
         return runs;
     }
 
-    // Keeps the newest runs, and the newest crashed ones beyond those.
-    void RemoveOldRuns()
+    // All but the `keep` newest.
+    void RemoveOldRuns(size_t keep)
     {
-        size_t runs = 0, crashes = 0;
-        for (const fs::path& run : RunFolders())
+        const std::vector<fs::path> runs = RunFolders();
+        for (size_t i = keep; i < runs.size(); i++)
         {
             std::error_code ec;
-            const bool crashed = fs::exists(run / "crash.txt", ec) && crashes++ < kKeepCrashes;
-            if (runs++ >= kKeepRuns && !crashed)
-                fs::remove_all(run, ec);
+            fs::remove_all(runs[i], ec);
         }
     }
 
@@ -381,8 +378,12 @@ bool RunLog::OwnsStderr()
     return g_ownsStderr;
 }
 
-void RunLog::Start(std::string_view gameId)
+void RunLog::Start(std::string_view gameId, int keep)
 {
+    if (keep == 0)
+        return;
+    if (keep > 0)
+        RemoveOldRuns(size_t(keep) - 1); // and this run
     g_start = std::chrono::steady_clock::now();
     PrivateTexts();
     const std::string name = TimeName(std::chrono::system_clock::now()) + "-" + std::string(gameId);
@@ -408,7 +409,6 @@ void RunLog::Start(std::string_view gameId)
         g_file = file;
     }
     TakeStderr();
-    RemoveOldRuns();
 }
 
 fs::path RunLog::FindRun(std::chrono::system_clock::time_point since)

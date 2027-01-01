@@ -6,6 +6,9 @@ CONFIG_DEFINE("System", bool, ShowConsole, false, false);
 // SkipIntro: the same as --skip-intro (no legal screen and logos at boot, kernel/io/rpf_overlay.cpp),
 // for launchers where passing arguments is awkward.
 CONFIG_DEFINE("System", bool, SkipIntro, false, true);
+// KeepLogs: how many runs' logs and crash reports are kept (reports/run_log.h), this run's included.
+// 0: none is written, -1: all are kept. Read before the other settings (Config::LoadEarly).
+CONFIG_DEFINE("System", int32_t, KeepLogs, 10, true);
 
 // The launcher (src/launcher/). LastPlayed: PlayedGame::key, written by the game when it starts.
 CONFIG_DEFINE_ENUM("Launcher", EShowLauncher, ShowLauncher, EShowLauncher::SeveralGames, false);
