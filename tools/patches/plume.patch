@@ -228,7 +228,7 @@ index ec756d3..ded7ba6 100644
          bool uma = false;
  
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index 194ed7f..01c655a 100644
+index 194ed7f..438fdbb 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -13,8 +13,20 @@
@@ -626,7 +626,7 @@ index 194ed7f..01c655a 100644
              vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline->vk);
              break;
          }
-@@ -3096,6 +3257,25 @@ namespace plume {
+@@ -3096,6 +3257,26 @@ namespace plume {
          vkCmdSetDepthBias(vk, depthBias, depthBiasClamp, slopeScaledDepthBias);
      }
  
@@ -645,14 +645,15 @@ index 194ed7f..01c655a 100644
 +        vkCmdSetDepthWriteEnableEXT(vk, state.depthWriteEnabled ? VK_TRUE : VK_FALSE);
 +        vkCmdSetDepthCompareOpEXT(vk, toVk(state.depthFunction));
 +        vkCmdSetStencilTestEnableEXT(vk, state.stencilEnabled ? VK_TRUE : VK_FALSE);
-+        vkCmdSetStencilOpEXT(vk, VK_STENCIL_FACE_FRONT_BIT, toVk(state.stencilFrontFace.failOp), toVk(state.stencilFrontFace.depthFailOp), toVk(state.stencilFrontFace.passOp), toVk(state.stencilFrontFace.compareFunction));
-+        vkCmdSetStencilOpEXT(vk, VK_STENCIL_FACE_BACK_BIT, toVk(state.stencilBackFace.failOp), toVk(state.stencilBackFace.depthFailOp), toVk(state.stencilBackFace.passOp), toVk(state.stencilBackFace.compareFunction));
++        // Vulkan takes the operations as fail, pass, depth fail.
++        vkCmdSetStencilOpEXT(vk, VK_STENCIL_FACE_FRONT_BIT, toVk(state.stencilFrontFace.failOp), toVk(state.stencilFrontFace.passOp), toVk(state.stencilFrontFace.depthFailOp), toVk(state.stencilFrontFace.compareFunction));
++        vkCmdSetStencilOpEXT(vk, VK_STENCIL_FACE_BACK_BIT, toVk(state.stencilBackFace.failOp), toVk(state.stencilBackFace.passOp), toVk(state.stencilBackFace.depthFailOp), toVk(state.stencilBackFace.compareFunction));
 +    }
 +
      static void clearCommonRectVector(uint32_t width, uint32_t height, const RenderRect *clearRects, uint32_t clearRectsCount, std::vector<VkClearRect> &rectVector) {
          rectVector.clear();
  
-@@ -3213,6 +3393,25 @@ namespace plume {
+@@ -3213,6 +3394,25 @@ namespace plume {
              imageCopy.imageExtent.depth = srcLocation.placedFootprint.depth;
              vkCmdCopyBufferToImage(vk, srcBuffer->vk, dstTexture->vk, toImageLayout(dstTexture->textureLayout), 1, &imageCopy);
          }
@@ -678,7 +679,7 @@ index 194ed7f..01c655a 100644
          else {
              VkImageCopy imageCopy = {};
              imageCopy.srcSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
-@@ -3450,9 +3649,54 @@ namespace plume {
+@@ -3450,9 +3650,54 @@ namespace plume {
          vkCmdWriteTimestamp(vk, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, interfaceQueryPool->vk, queryIndex);
      }
  
@@ -734,7 +735,7 @@ index 194ed7f..01c655a 100644
          if (activeRenderPass == VK_NULL_HANDLE) {
              VkRenderPassBeginInfo beginInfo = {};
              beginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-@@ -3466,6 +3710,10 @@ namespace plume {
+@@ -3466,6 +3711,10 @@ namespace plume {
      }
  
      void VulkanCommandList::endActiveRenderPass() {
@@ -745,7 +746,7 @@ index 194ed7f..01c655a 100644
          if (activeRenderPass != VK_NULL_HANDLE) {
              vkCmdEndRenderPass(vk);
              activeRenderPass = VK_NULL_HANDLE;
-@@ -3880,6 +4128,31 @@ namespace plume {
+@@ -3880,6 +4129,31 @@ namespace plume {
              featuresChain = &accelerationStructureFeatures;
          }
  
@@ -777,7 +778,7 @@ index 194ed7f..01c655a 100644
          VkPhysicalDeviceFeatures2 deviceFeatures = {};
          deviceFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
          deviceFeatures.pNext = featuresChain;
-@@ -3895,6 +4168,16 @@ namespace plume {
+@@ -3895,6 +4169,16 @@ namespace plume {
              vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
          }
  
@@ -794,7 +795,7 @@ index 194ed7f..01c655a 100644
          const bool sampleLocationsFound = supportedOptionalExtensions.find(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME) != supportedOptionalExtensions.end();
          if (sampleLocationsFound) {
              sampleLocationProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT;
-@@ -3954,6 +4237,24 @@ namespace plume {
+@@ -3954,6 +4238,24 @@ namespace plume {
              createDeviceChain = &portabilityFeatures;
          }
  
@@ -819,7 +820,7 @@ index 194ed7f..01c655a 100644
          // Retrieve the information for the queue families.
          uint32_t queueFamilyCount = 0;
          vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
-@@ -4039,6 +4340,16 @@ namespace plume {
+@@ -4039,6 +4341,16 @@ namespace plume {
              return;
          }
  
@@ -836,7 +837,7 @@ index 194ed7f..01c655a 100644
          for (uint32_t i = 0; i < queueFamilyCount; i++) {
              for (uint32_t j = 0; j < queueFamilies[i].queues.size(); j++) {
                  vkGetDeviceQueue(vk, i, j, &queueFamilies[i].queues[j].vk);
-@@ -4118,6 +4429,11 @@ namespace plume {
+@@ -4118,6 +4430,11 @@ namespace plume {
          capabilities.maxTextureSize = physicalDeviceProperties.limits.maxImageDimension2D;
          capabilities.preferHDR = memoryHeapSize > (512 * 1024 * 1024);
          capabilities.dynamicDepthBias = true;
@@ -848,7 +849,7 @@ index 194ed7f..01c655a 100644
          capabilities.queryPools = true;
          capabilities.uma = (description.type == RenderDeviceType::INTEGRATED) && hasHostVisibleDeviceLocalMemory;
          capabilities.gpuUploadHeap = capabilities.uma;
-@@ -4163,6 +4479,59 @@ namespace plume {
+@@ -4163,6 +4480,59 @@ namespace plume {
          return std::make_unique<VulkanGraphicsPipeline>(this, desc);
      }
  
@@ -908,7 +909,7 @@ index 194ed7f..01c655a 100644
      std::unique_ptr<RenderPipeline> VulkanDevice::createRaytracingPipeline(const RenderRaytracingPipelineDesc &desc, const RenderPipeline *previousPipeline) {
          return std::make_unique<VulkanRaytracingPipeline>(this, desc, previousPipeline);
      }
-@@ -4413,6 +4782,11 @@ namespace plume {
+@@ -4413,6 +4783,11 @@ namespace plume {
      }
  
      void VulkanDevice::release() {
@@ -920,7 +921,7 @@ index 194ed7f..01c655a 100644
          if (allocator != VK_NULL_HANDLE) {
              vmaDestroyAllocator(allocator);
              allocator = VK_NULL_HANDLE;
-@@ -4483,18 +4857,11 @@ namespace plume {
+@@ -4483,18 +4858,11 @@ namespace plume {
  
  #   if SDL_VULKAN_ENABLED
          // Push the extensions specified by SDL as required.
