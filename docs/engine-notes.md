@@ -2719,7 +2719,8 @@ the whole screen for a character and kept little history anywhere.
   gunfire at night 4.01 -> 0.02 %, by day 0.96 -> 0.02 %, the taxi crossing the street 0.09 -> 0.01 %. Pixels
   over 25 levels outside the current 5x5, new pass against the old rule replayed on the same frames: driving 296 -> 2,
   shooting while turning 1031 -> 39. What is left is thin detail that one phase misses, and a few pixels for one frame after a flash.
-- **Flicker**, same frames, share of the changes over 8 levels (the original pass in brackets): street still
+- **Flicker**, same frames, share of the changes over 8 levels (in brackets half the history everywhere, as the original pass
+  had it, but with the new sharpening, which makes it worse than that pass was): street still
   0.14 -> 0.14 % (22.6), walking 2.04 -> 2.44 % (14.4), driving 5.10 -> 5.50 % (13.0). The price of the 90 m rule.
 - **Cost.** 1.80 ms at 1x and 6.3 ms at 2x, as before; 8 bytes a pixel more for the two targets.
 - **A rifle fires every 8 frames at 60 fps** (134 ms), the jitter's own cycle. With the offsets in the same order
