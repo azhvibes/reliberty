@@ -1,5 +1,5 @@
 #include <os/logger.h>
-#include <os/log_writer.h>
+#include <os/file_writer.h>
 #include <debugging/debug_options.h>
 
 #include <cstdio>
@@ -37,7 +37,7 @@ static void PrintLine(FILE* file, const std::string& line)
     }
 }
 
-// On the log's writer thread.
+// On the file writer's thread.
 static void WriteLine(const std::string& line)
 {
     PrintLine(stdout, line);
@@ -47,5 +47,5 @@ static void WriteLine(const std::string& line)
 
 void os::logger::Log(const std::string_view str, ELogType type, const char* func)
 {
-    Queue(func ? fmt::format("[{}] {}", func, str) : std::string(str), WriteLine);
+    file_writer::Queue(func ? fmt::format("[{}] {}", func, str) : std::string(str), WriteLine);
 }

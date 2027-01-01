@@ -2780,21 +2780,28 @@ Neither the edge blending nor temporal AA did anything in Episodes from Liberty 
   off in the worst frame.
 - **Still by GTA IV's names only:** debug switches (`XENOS_FIXED_EXPOSURE`, `XENOS_EXPOSURE_SCALE`, the frame summary's exposure).
 
-## A freeze every 30 seconds: the log on a slow disk (2027-01-01)
+## A freeze every 30 seconds: frame threads that touch a slow disk (2027-01-01)
 
-Single frames of 150-230 ms on a Windows machine, otherwise at a steady 60 fps, in the same walk about every 1800 frames.
+Single frames of 130-230 ms on a Windows machine, otherwise at a steady 60 fps, in the same walk about every 1800 frames.
 
-- **What stops.** The game's files and its log were on a btrfs volume, which Windows reaches through the WinBtrfs driver.
-  It commits every 30 seconds (`FlushInterval`), and a write waits for the commit. A probe without the game, one small
-  write every 5 ms: 66, 65 and 74 ms at 20.40, 50.48 and 80.56 s, everything between under 14 ms. Reads from the same
-  volume and writes to an NTFS one never waited.
-- **Why the game stopped with it.** Every log line was written by the thread that logged it, and the game thread logs in
-  almost every frame (the `NetDll_XNetGetTitleXnAddr` stub). Not specific to btrfs: any disk that holds up a write did it.
-- **Now** lines are queued and a thread of their own writes them (`src/os/log_writer.h`). A write held up for 50 ms or
-  more leaves `[Log] the disk held up a write for N ms` in the log, so the cause is visible in a report.
-  Exits call `os::logger::Flush`; a crash without a handler can lose the lines of its last moment.
-- **Measured** on Linux with stdout held up for 150 ms every 10 s (720p, `walk-out2`): a frame of 98-100 ms each time before,
-  with the game thread waiting 125-146 ms in `Log`; after, 21 ms at most outdoors with the log held up just as long.
-- **Still written directly:** the few `fprintf(stderr, ...)` lines (`[Heap] physical` every 15 s or more), the record of new
-  pipelines on the render thread, and the game's own saves.
+- **What stops.** The game's folder was on a btrfs volume, which Windows reaches through the WinBtrfs driver. It commits
+  every 30 seconds (`FlushInterval`), and a write, an open or only asking whether a file exists waits for the commit. A
+  probe without the game, one call of each kind every 5 ms: all three blocked together for 41, 56 and 51-67 ms, 30 s
+  apart. Reads of an open file, and anything on an NTFS volume, did not. While the game runs a commit takes 115-214 ms.
+- **Live files** (dev builds only): the command processor and game threads asked for the trigger files (`trace`,
+  `screenshot`, `no_traffic`, ...), some of them in every frame. This alone is enough for a freeze at every commit.
+  Now a thread lists the directory every 50 ms and `Debug::LiveExists` / `Debug::OpenLive` ask that list; only a
+  file that is there is looked at on the disk.
+- **The log**: every line was written by the thread that logged it, and the game thread logs in almost every frame. Release
+  builds have this too when their output goes to a file. Now `src/os/file_writer.h` queues the lines, and the
+  records of new pipelines from the render thread, for a thread of its own. A write held up for 50 ms or more leaves
+  `[Disk] held up a write for N ms` in the log. Exits call `os::file_writer::Flush`; a crash without a handler can
+  lose the lines of its last moment.
+- **The log alone was not it.** With only that change the Windows machine still had frames of 169 and 143 ms at the
+  commits, and Linux with every file access held up for 150 ms every 10 s still had 152 ms each time. With both changes
+  Linux has 24 ms at most outdoors (720p, `walk-out2`), and only the writer thread is held up.
+- **How to find such calls:** an `LD_PRELOAD` library that holds up `open`, `stat`, `fopen`, ... in the game's folders for
+  a moment and logs thread and path. Delaying only the output one suspects hides the others.
+- **Still on the calling thread:** the few `fprintf(stderr, ...)` lines (`[Heap] physical` every 15 s or more), a live file
+  that stays there (`frame_timeline`, `taa`, ...), and the game's own files: opened when it loads, not seen in the walk.
 - **Compare one run at a time:** two at once shared the GPU and made the fixed build look slower (31 against 21 ms).

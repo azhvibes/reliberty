@@ -22,7 +22,7 @@
 #include <user/registry.h>
 #include <kernel/xdbf.h>
 #include <os/logger.h>
-#include <os/log_writer.h>
+#include <os/file_writer.h>
 #include <os/process.h>
 #include <os/registry.h>
 #include <ui/game_window.h>
@@ -64,7 +64,7 @@ void KiSystemStartup()
     if (g_memory.base == nullptr)
     {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("System_MemoryAllocationFailed").c_str(), GameWindow::s_pWindow);
-        os::logger::Flush();
+        os::file_writer::Flush();
         std::_Exit(1);
     }
 
@@ -359,7 +359,7 @@ static void CrashSignalHandler(int sig, siginfo_t* info, void* ucontextPtr)
     const uintptr_t fault = reinterpret_cast<uintptr_t>(info->si_addr);
     const uintptr_t guestBase = reinterpret_cast<uintptr_t>(g_memory.base);
 
-    os::logger::Flush(); // what led to the crash, before the lines below
+    os::file_writer::Flush(); // what led to the crash, before the lines below
 
     Dl_info dl{};
     dladdr(reinterpret_cast<void*>(&CrashSignalHandler), &dl);
@@ -512,7 +512,7 @@ int main(int argc, char *argv[])
         text += "\n\nOr start with --gamefiles <folder>.";
         fprintf(stderr, "%s\n", text.c_str());
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty", text.c_str(), nullptr);
-        os::logger::Flush();
+        os::file_writer::Flush();
         std::_Exit(1);
     }
     for (const auto& note : GetGameFilesNotes())
@@ -527,7 +527,7 @@ int main(int argc, char *argv[])
     if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
     {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
-        os::logger::Flush();
+        os::file_writer::Flush();
         std::_Exit(1);
     }
     LOGN_WARNING("Start Guest Thread");

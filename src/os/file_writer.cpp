@@ -1,4 +1,5 @@
-#include <os/log_writer.h>
+#include <os/file_writer.h>
+#include <os/logger.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -11,9 +12,9 @@ namespace
     constexpr size_t kMaxQueuedBytes = 16u << 20;
     constexpr auto kSlowWrite = std::chrono::milliseconds(50);
 
-    struct Line
+    struct Record
     {
-        std::string text;
+        std::string data;
         void (*write)(const std::string&);
     };
 
@@ -27,7 +28,7 @@ namespace
         std::mutex mutex;
         std::condition_variable added;
         std::condition_variable taken;
-        std::vector<Line> lines;
+        std::vector<Record> records;
         size_t bytes = 0;
 
         Writer()
@@ -39,23 +40,23 @@ namespace
         void Run()
         {
             t_isWriter = true;
-            std::vector<Line> batch;
+            std::vector<Record> batch;
             while (true)
             {
                 {
                     std::unique_lock lock(mutex);
-                    added.wait(lock, [this] { return !lines.empty(); });
-                    batch.swap(lines);
+                    added.wait(lock, [this] { return !records.empty(); });
+                    batch.swap(records);
                     bytes = 0;
                 }
                 taken.notify_all();
-                for (const Line& line : batch)
+                for (const Record& record : batch)
                 {
                     const auto start = std::chrono::steady_clock::now();
-                    line.write(line.text);
+                    record.write(record.data);
                     const auto time = std::chrono::steady_clock::now() - start;
                     if (time >= kSlowWrite)
-                        line.write(fmt::format("[Log] the disk held up a write for {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(time).count()));
+                        LOGF_IMPL(Warning, "Disk", "held up a write for {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
                     g_written.fetch_add(1, std::memory_order_release);
                 }
                 batch.clear();
@@ -64,20 +65,20 @@ namespace
     };
 }
 
-void os::logger::Queue(std::string line, void (*write)(const std::string& line))
+void os::file_writer::Queue(std::string record, void (*write)(const std::string& record))
 {
     static Writer* s_writer = new Writer(); // never destroyed: threads log until the process is gone
     {
         std::unique_lock lock(s_writer->mutex);
-        s_writer->taken.wait(lock, [] { return s_writer->bytes < kMaxQueuedBytes; });
-        s_writer->bytes += line.size();
-        s_writer->lines.push_back({ std::move(line), write });
+        s_writer->taken.wait(lock, [] { return s_writer->bytes < kMaxQueuedBytes || t_isWriter; });
+        s_writer->bytes += record.size();
+        s_writer->records.push_back({ std::move(record), write });
         g_added.fetch_add(1, std::memory_order_release);
     }
     s_writer->added.notify_one();
 }
 
-void os::logger::Flush(std::chrono::milliseconds timeout)
+void os::file_writer::Flush(std::chrono::milliseconds timeout)
 {
     if (!g_started || t_isWriter)
         return;

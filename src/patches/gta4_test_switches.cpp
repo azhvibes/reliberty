@@ -26,12 +26,10 @@ void TestSwitches::PerFrame()
     static bool s_live = false;
     if ((++s_frame % 30) == 0 && !s_noTraffic)
     {
-        std::error_code ec;
-        const auto path = Debug::Live("no_traffic");
-        const bool live = std::filesystem::exists(path, ec);
+        const bool live = Debug::LiveExists("no_traffic");
         std::string text;
         if (live)
-            std::getline(std::ifstream(path), text);
+            std::getline(std::ifstream(Debug::Live("no_traffic")), text);
         const bool parked = text.find("all") != std::string::npos;
         if (live != s_live || (live && parked != s_parked))
             LOGF_IMPL(Utility, "Test", "no traffic: {}{}", live ? "on" : "off", live && parked ? " (parked cars too)" : "");
