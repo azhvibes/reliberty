@@ -36,6 +36,7 @@
 #include <user/paths.h>
 #include <sdl_listener.h>
 #include <xxHashMap.h>
+#include <os/log_writer.h>
 #include <os/process.h>
 
 #if defined(ASYNC_PSO_DEBUG) || defined(PSO_CACHING)
@@ -6500,6 +6501,7 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
     {
         LOG_ERROR("Shader cache is empty (g_shaderCacheEntryCount == 0). GTA IV shader extraction/recompilation has not been implemented yet.");
         LOG_ERROR("Expected: build with tools/build/build.sh, which recompiles the shaders from your common.rpf into build/generated/shader_cache.cpp.");
+        os::logger::Flush();
         std::_Exit(1);
     }
 
@@ -6517,6 +6519,7 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
     if (findResult == nullptr) {
         LOGF_ERROR("Shader of function {:x} is not found by value: {:x}", reinterpret_cast<uintptr_t>(function), hash);
         LOG_ERROR("This usually means the shader cache is incomplete for this title.");
+        os::logger::Flush();
         std::_Exit(1);
     }
     if (findResult != nullptr)

@@ -4,6 +4,7 @@
 #include <kernel/memory.h>
 #include <os/process.h>
 #include <os/logger.h>
+#include <os/log_writer.h>
 #include <patches/patches.h>
 #include <ui/game_window.h>
 #include <user/config.h>
@@ -55,6 +56,7 @@ void App::Exit()
     timeEndPeriod(1);
 #endif
 
+    os::logger::Flush();
     std::_Exit(0);
 }
 

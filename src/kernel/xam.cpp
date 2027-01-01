@@ -21,6 +21,7 @@
 #include <user/paths.h>
 #include <SDL3/SDL.h>
 #include <os/logger.h>
+#include <os/log_writer.h>
 
 // Set when gameplay starts after a save is loaded (see xenos_bridge.inl); used to time input recording/replay.
 std::atomic<int64_t> g_gameplayStartNs{ 0 };
@@ -771,8 +772,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                 g_xenosCaptureActive = false;
                 LOGF_UTILITY("capture {}: done ({})", n, dir.string());
                 // Keep the log too (the trace is in it, and the launcher overwrites it next time).
-                fflush(stdout);
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                os::logger::Flush(std::chrono::seconds(10));
                 fs::copy_file(Debug::Live("reliberty.log"), dir / "reliberty.log", fs::copy_options::overwrite_existing, ec);
                 s_busy = false;
             }).detach();

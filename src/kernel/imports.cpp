@@ -33,6 +33,7 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include <hid/hid.h>
 #include <user/paths.h>
 #include <os/logger.h>
+#include <os/log_writer.h>
 #include <gpu/command_processor.h>
 #include <apu/xma_hw.h>
 
@@ -5918,6 +5919,6 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
         }
         LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{}", stack);
     }
-    std::fflush(stdout);
+    os::logger::Flush();
     std::abort();
 }

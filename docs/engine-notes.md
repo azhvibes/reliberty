@@ -2779,3 +2779,22 @@ Neither the edge blending nor temporal AA did anything in Episodes from Liberty 
   switching the scale and temporal AA; held rifle fire at 60 fps in The Ballad of Gay Tony, 121 pixels over 40 levels
   off in the worst frame.
 - **Still by GTA IV's names only:** debug switches (`XENOS_FIXED_EXPOSURE`, `XENOS_EXPOSURE_SCALE`, the frame summary's exposure).
+
+## A freeze every 30 seconds: the log on a slow disk (2027-01-01)
+
+Single frames of 150-230 ms on a Windows machine, otherwise at a steady 60 fps, in the same walk about every 1800 frames.
+
+- **What stops.** The game's files and its log were on a btrfs volume, which Windows reaches through the WinBtrfs driver.
+  It commits every 30 seconds (`FlushInterval`), and a write waits for the commit. A probe without the game, one small
+  write every 5 ms: 66, 65 and 74 ms at 20.40, 50.48 and 80.56 s, everything between under 14 ms. Reads from the same
+  volume and writes to an NTFS one never waited.
+- **Why the game stopped with it.** Every log line was written by the thread that logged it, and the game thread logs in
+  almost every frame (the `NetDll_XNetGetTitleXnAddr` stub). Not specific to btrfs: any disk that holds up a write did it.
+- **Now** lines are queued and a thread of their own writes them (`src/os/log_writer.h`). A write held up for 50 ms or
+  more leaves `[Log] the disk held up a write for N ms` in the log, so the cause is visible in a report.
+  Exits call `os::logger::Flush`; a crash without a handler can lose the lines of its last moment.
+- **Measured** on Linux with stdout held up for 150 ms every 10 s (720p, `walk-out2`): a frame of 98-100 ms each time before,
+  with the game thread waiting 125-146 ms in `Log`; after, 21 ms at most outdoors with the log held up just as long.
+- **Still written directly:** the few `fprintf(stderr, ...)` lines (`[Heap] physical` every 15 s or more), the record of new
+  pipelines on the render thread, and the game's own saves.
+- **Compare one run at a time:** two at once shared the GPU and made the fixed build look slower (31 against 21 ms).

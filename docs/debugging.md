@@ -116,7 +116,8 @@ into `<debug dir>/captures/<date-time>/`:
 | `frame-reflection.ppm` | the reflection map |
 | `reliberty.log` | the log up to that point, with a full draw trace of the captured frame (search for `capture N`) |
 
-Dev builds always write the log to `<debug dir>/reliberty.log` as well. Another key can be set
+Dev builds always write the log to `<debug dir>/reliberty.log` as well. Lines are written by a
+thread of their own, in order; `[Log] the disk held up a write for N ms` means a slow disk, not a slow game. Another key can be set
 with `[Debug] CAPTURE_KEY = "<SDL key name>"` (e.g. `"F10"`). On a handheld, map a spare button
 (L4/R4) to the key, e.g. in Steam Input. `CAPTURE_AT=<s,...>` takes the same capture at
 fixed times for scripted tests.

@@ -47,6 +47,8 @@ set(RELIBERTY_CXX_SOURCES
     "locale/config_locale.cpp"
     "locale/locale.cpp"
 
+    "os/log_writer.cpp"
+
     "$<$<PLATFORM_ID:Linux>:os/linux/logger_linux.cpp>"
     "$<$<PLATFORM_ID:Linux>:os/linux/media_linux.cpp>"
     "$<$<PLATFORM_ID:Linux>:os/linux/process_linux.cpp>"
