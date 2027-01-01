@@ -2382,8 +2382,12 @@ empty before each cold run:
   longer.
 - The second normal start still compiled 12 pipelines at the draw, because traffic and pedestrians
   differ from run to run. The recorded list only covers what was drawn before.
-- All four runs hold 60 fps. The equal GPU times do not prove that linked pipelines are free: with
-  vsync the GPU has time to spare and may lower its clock.
+- Linked pipelines cost the GPU about 3% here. The equal times in the table hide it, because with
+  vsync the card has time to spare and lowers its clock. Four more runs on one spot without traffic,
+  reading the core clock through AMD's ADL (16 samples per run, 1.2-2.0 GHz, medians 1.74-1.80):
+  GPU time times clock is 24.7 and 24.4 million cycles per frame with the libraries, 23.6 and 23.9
+  without. The clock moves a lot within a run, so take the size as rough; the one run each on RADV
+  gave 3-5%. All runs hold 60 fps. Optimized pipelines linked in the background would remove this.
 - The libraries cost 350-500 MB of private memory.
 - The sun shadows are there in all four runs (this needs the stencil fix above).
 - The one frame of 584-595 ms in three of the runs is the `time_scale` and profiling at the end of
