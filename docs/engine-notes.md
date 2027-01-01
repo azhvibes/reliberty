@@ -1899,6 +1899,7 @@ menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 
   (0.00 % TAA off), water tower 0.77 % -> 0.01 %; a van driving past a still camera leaves no
   trail. Moving, the snapshots no longer line up and the plain clip applies. Cost: up to 27 extra
   loads per pixel while still. Live file `taa_union` `<frames>` (0-3; 0: the plain clip).
+  (Reworked 2026-12-31: "Temporal anti-aliasing took the whole screen for a character".)
 - **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`. The
   matrix is the camera's view-projection, gWorld^-1 * gWorldViewProj (gWorld is c0-c3, set with
@@ -1961,6 +1962,8 @@ menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 
   history's alpha, for the background a character just left), the union is off, the current
   frame is the unjittered reconstruction, and the history weight is capped at 0.5 (live file
   `taa_dynamic`, `< 0` off). Frozen-clock check: with the cap at 0 only Niko's figure changes.
+  (Corrected 2026-12-31: bits 0-2 are a material number, not flags, and the depth input's stencil
+  is not the G-buffer's; see "Temporal anti-aliasing took the whole screen for a character".)
 - **Crashes on the render thread (2026-11-28).** Three SIGSEGVs in the user's game (two at 2160p,
   one at 1440p, 10-40 minutes apart): a queued command (`SetRenderTarget`, `UnlockTextureRect`)
   or an entry of the frame's temporary resources held garbage (float-like bytes) instead of a
@@ -2628,3 +2631,151 @@ functions have the same instructions (`recomp/config/eflc-us/`).
   both, which made `IS_BUTTON_JUST_PRESSED` false for every key (0 of 46 reads under quick taps, 9 of 46 now).
 - **Reading what a script sees** (dev builds): `script_cmd` with `IS_BUTTON_PRESSED 0 14` or
   `GET_POSITION_OF_ANALOGUE_STICKS 0 &i &i &i &i`, with keys held by `AUTOKEY`.
+
+## Temporal anti-aliasing took the whole screen for a character (2026-12-31)
+
+Far wires, poles, railings and roof edges flickered with TAA + edges, worst at low resolutions.
+
+- **Cause.** The pass tells characters and vehicles by stencil and caps their history weight at 0.5 with
+  the clip-box union off. It read the stencil of the depth resolve the composite samples, and that is not
+  the G-buffer's: the lighting restores the scene depth from the G-buffer's resolve (`deferred_lighting/53`,
+  `ProcRestoreDepth`) and leaves 0xFF on geometry and 0x80 on sky. So 95-100 % of the screen counted as a
+  character in every place tried (day, night, indoors): two frames of history, no sub-pixel protection.
+- **Material numbers.** Bits 0-2 of the G-buffer's stencil are a number, not flags: 0 world, 1 pedestrian,
+  2 vehicle, 3 foliage, 4 ground; bit 3 interiors, bit 7 the player. The old `& 3` took foliage too.
+- **Fix.** `RestoreDepthArgs` knows both surfaces, so the G-buffer's resolve is remembered per depth surface
+  (`g_taaMaterials`) and goes with the view to the composite (`TaaView.material`). Now 2-11 % is dynamic.
+  Without a material the pass treats nothing as moving.
+- **Union.** The box spans the last three frames' 3x3 with the camera moving as well, each found by its own
+  reprojection, but only a 3x3 that holds a surface nearer than this pixel: that is what a line missed by
+  this frame's jitter leaves there. A nearer surface that would not still be at this pixel (a pole that
+  moved on) leaves the whole box out; rejecting only the nearer texels was not enough, the distance blur
+  spreads colour past the depth edge.
+- **Trails behind cars.** The first version took any 3x3. A passing taxi then trailed its shadow and the brake
+  lights' glow in three steps, one per frame of the box: they move without any geometry of their own, so
+  neither depth nor stencil gives them away. Leaving out only the boxes with a vehicle in them changed
+  nothing; the depth condition above did. Boxes of characters and vehicles are stored without a depth, so
+  they never count. Test with something that moves past a still camera, not only with a moving camera.
+- **Sharpness.** The history kernel is a cardinal spline with tangent 0.75, and the current frame's filter is
+  tighter from one pixel of motion on. What is shown (not the history) is sharpened by the history's detail
+  against a B-spline of the same texels, inside the clip box: walking, 0.80 -> 0.99 of the reference's
+  Laplacian energy. Live file `taa_sharpen`. (The limit and the amount changed since, see the next section.)
+- **Matrices.** This frame's inverse times each previous matrix is composed in double precision on the CPU.
+  Through the world position in the shader, a still camera's history was read up to 0.01 pixels off every
+  frame. No difference in sharpness was measured; the shader has one matrix less to multiply.
+- **Cost.** The previous frames are kept as 64-bit boxes (colour range, nearest depth and where it was), not as
+  images. Accumulation on a laptop iGPU (Radeon, Phoenix): 1.2 -> 1.8 ms at 1x, 3.9 -> 6.4 ms at 2x. Each
+  stencil read costs about as much as a colour read there; nine of them were 2.6 ms at 2x, so only two are left.
+- **Measured** on recorded frames (`taa_record`) at 1x against a supersampled reference built from the +-10
+  frames around each, old pass -> new pass with sharpening (the shader's maths offline): mean change between
+  frames that the reference does not have, on the 4 % of pixels with the most contrast; the share of those over
+  8 levels; Laplacian energy; how far just-uncovered ground beside a car is off, in levels.
+
+  | scene | flicker | over 8 levels | sharpness | beside a car |
+  |---|---|---|---|---|
+  | road, walking | 3.65 -> 2.43 | 10.2 -> 4.2 % | 0.93 -> 0.99 | 0.95 -> 1.71 |
+  | Broker, walking | 3.55 -> 2.33 | 9.6 -> 3.3 % | 0.96 -> 1.02 | 0.85 -> 1.55 |
+  | alley, turning | 4.08 -> 2.80 | 13.4 -> 6.5 % | 0.96 -> 1.10 | 0.47 -> 0.89 |
+  | road, still | 3.09 -> 1.06 | 8.7 -> 0.6 % | 0.91 -> 1.49 | 0.47 -> 0.93 |
+  | taxi leaving, day | 3.08 -> 1.13 | 8.5 -> 0.7 % | 0.90 -> 1.37 | 0.64 -> 1.22 |
+  | taxi leaving, night | 1.25 -> 0.43 | 1.8 -> 0.4 % | 0.90 -> 1.44 | 0.23 -> 0.47 |
+- **What is worse than before.** The thin pixels are further from the reference, mostly by the sharpening (the
+  reference is soft), ground uncovered by a car settles a little slower (last column), and
+  the thinnest far wires are fainter while walking.
+- **FSR.** FSR 4 has Vulkan only as prebuilt Windows DLLs (SDK 2.4). FSR 3.1 and Arm ASR are open, but want
+  linear colour before the tonemap, object motion vectors and the HUD drawn at output size. FSR's luminance
+  instability test, tried offline on the same frames, added almost nothing to the union. What they would add
+  is temporal upscaling of a low internal resolution to the screen's.
+
+## Distant facades flickered with the jitter's own cycle (2027-01-01)
+
+At -51.21 -340.74 14.33, heading 1.4, looking up the street at noon, the distant towers flickered with the
+camera still, by up to 70 levels and exactly every 8 frames: 213 160 162 229 216 166 208 171, and again.
+
+- **Cause 1, the clip.** A window grid finer than a pixel gives each jitter phase another value, with no surface
+  nearer than the facade. The union's depth condition (against trails behind cars) left those out, so the
+  history was clipped to the current 3x3 every frame.
+- **Cause 2, the sharpening.** Its limit was the clip box, which jumps with the jitter: the shown image flickered
+  about twice as much as the history. `taa_record` saved the history, so the recordings did not show it;
+  now it saves the image shown.
+- **First fix, replaced in the next section: the range seen.** What only repeats is told from what changes by the 3x3's mean luma. An RGBA8 target
+  keeps its range over the jitter's last cycle and over the current one, the history's alpha counts the
+  frames. Within the range, and with two cycles in a row that agree, the history is not clipped. Outside it
+  the range is learnt again. Parked cars count while the camera is still; people never do.
+- **What did not work.** One cycle instead of two: a fading tail light's glow was learnt as the range and trailed
+  at night (0.55 -> 1.75 levels beside the car). The raw pixel instead of the 3x3's mean: more trails.
+  Comparing the history's local mean with the current one, without a range: no gain.
+- **Union.** Beyond about 90 m (depth 0.0005) any older box counts, where a trail is a pixel or two long. A near
+  pole that moved on still leaves its box out.
+- **Sharpening.** Limited by the history's own texels and a quarter of their range, amount 0.6 (was 1): as sharp
+  as before with the camera still (Laplacian 6.1, before 6.2).
+- **Measured** in the game at 1x against the previous rule on the same frames (offline), as in the section above.
+  Share of the changes over 8 levels: this street still 1.79 -> 1.03 % and walking 1.42 -> 1.11 %, in the
+  afternoon 2.44 -> 2.26 %; road, walking 4.89 -> 4.69 %; Broker, walking 4.37 -> 3.89 %; alley, turning
+  5.65 -> 5.39 %; taxi by day 0.90 -> 0.53 %, by night 0.24 -> 0.06 %. Only the surfaces beyond about 50 m
+  of this street: still 0.88 -> 0.12 %, walking 1.39 -> 0.33 %. Traffic moves these by about 0.5 points between runs.
+- **Cost.** None measurable: 1.78 ms at 1x and 6.7 ms at 2x before and after (the same iGPU); 8 bytes a pixel more.
+- **Still there.** Near detail while walking or turning improves little: the phases there never repeat exactly.
+
+## Temporal AA ghosts of what has no material of its own (2027-01-01)
+
+With the two sections above in place, a taxi's lit roof ad left copies of itself behind, like smoke, and automatic
+fire left a ghost of its flash, with a dark hole in the next flash. The pass before them did not show this, because it took
+the whole screen for a character and kept little history anywhere.
+
+- **What the stencil and the depth miss.** The roof ad and car windows are blended: their pixels have the depth and the
+  material of the street behind them. The phone and the gun in a hand are drawn with the material of the scenery
+  (0), not that of a pedestrian. Flashes, sparks and smoke have neither.
+- **Cause 1, roof ad.** Beyond 90 m any older box counted in the union. The ad has the depth of the distant street,
+  so three frames of it stayed allowed behind the taxi, and the street's colours in the ad itself.
+- **Cause 2, phone and gun.** With the camera still, the union's test whether a nearer surface is still there
+  always passes (it only sees parallax): three copies beside the hand.
+- **Cause 3, flash.** A flash every 5-6 frames keeps the range seen open from black to white, two cycles agree,
+  and the pixel counted as steady: the flash was averaged away and then stayed.
+- **Fix, the repeat test.** Instead of a range, an RGBA16_UINT target keeps the 3x3's mean luma in each of the jitter's
+  eight phases. The same value as one cycle ago (within 3 levels and a quarter of the cycle's swing, at most 8, more in motion)
+  for two cycles: steady, the history is not clipped. Another value: something changed, and no older box
+  counts for the next four frames. The 90 m rule is gone.
+- **Fix, the average starts over.** A history clipped by more than 4 levels (fully from 20) loses its weight, which then
+  grows as 1/2, 2/3, 3/4. Clipping alone left the nearest colour of the 3x3 there, fading at 0.88-0.97 a frame.
+- **Measured** in the game at 1x. Pixels that changed lately and are over 40 levels off the current image's 3x3 mean:
+  gunfire at night 4.01 -> 0.02 %, by day 0.96 -> 0.02 %, the taxi crossing the street 0.09 -> 0.01 %. Pixels
+  over 25 levels outside the current 5x5, new pass against the old rule replayed on the same frames: driving 296 -> 2,
+  shooting while turning 1031 -> 39. What is left is thin detail that one phase misses, and a few pixels for one frame after a flash.
+- **Flicker**, same frames, share of the changes over 8 levels (in brackets half the history everywhere, as the original pass
+  had it, but with the new sharpening, which makes it worse than that pass was): street still
+  0.14 -> 0.14 % (22.6), walking 2.04 -> 2.44 % (14.4), driving 5.10 -> 5.50 % (13.0). The price of the 90 m rule.
+- **Cost.** 1.80 ms at 1x and 6.3 ms at 2x, as before; 8 bytes a pixel more for the two targets.
+- **A rifle fires every 8 frames at 60 fps** (134 ms), the jitter's own cycle. With the offsets in the same order
+  every cycle, each flash met the same phase, passed the repeat test, and was averaged away again: up to
+  72 800 pixels a frame over 40 levels off. The recordings above ran at 30 fps, where it is 5 frames. The
+  order now changes every cycle (`TaaPhase`: index XOR 0, 5, 3, 6) and a pixel is steady after two cycles, not
+  one. By simulation no steady rate from 2 to 30 frames passes; with one cycle, or other orders, some do. The
+  swing's share of the tolerance is capped, or a flash let the glow around the next one pass.
+- **Measured at 60 fps**, held fire, worst frame, pixels over 40 levels off: rifle at night 72805 -> 49, SMG 52,
+  Micro SMG 22, carbine 22, rifle while turning 55, short bursts 35. This street, flicker: still 0.07 %, walking 1.47 %.
+  **Test at the frame rate that is played:** run one game at a time (three at once ran at 20-30 fps).
+
+## Anti-aliasing never ran in the episodes (2027-01-01)
+
+Neither the edge blending nor temporal AA did anything in Episodes from Liberty City, whatever the settings said.
+
+- **Cause.** Both look for the final composite by its shader's name, `rage_postfx/12`-`19`. The episodes draw with
+  their own file, `loose/rage_postfx_e2` (both of them; `_e1` has the same numbers up to 29 and was not seen in use).
+- **The shaders.** 0-25 have GTA IV's numbers and names. New are 26-29, the composites with film grain
+  (`PS_GTACompositeNoise` ..., The Lost and Damned), and 30-31, without bloom (`PS_GTACompositeNoBloomE2`, `...MBNoBloomE2`,
+  seen in The Ballad of Gay Tony). `GetFinalComposite` has their input slots.
+- **30 takes no depth.** The fog pass just before it (21, slot 0) does, so its texture is remembered for the frame.
+- **Film grain.** It is added before the tone map, new in every frame, so temporal AA averaged it away: on a flat wall
+  the change from frame to frame dropped from 2.6 to 0.17 levels. Now the composite draws with `NoiseParams.z` = 0
+  while temporal AA runs, and the pass puts the same noise on the image it shows, not on the history (`TaaGrain`,
+  `AddGrain`): `(noise.z - 0.5) * 1.1 * NoiseParams.z * Exposure * ToneMapParams.y / adapted luminance` is a grey added to
+  the tone-mapped colour, so the shown colour is taken back to its luma before the grading, and graded again with the
+  grain. Against the composite's own formula at most 1 level off; on the wall 2.16 levels per frame, the composite's
+  own grain 2.17, with the same grain size. About 0.3 ms at 1x on a laptop iGPU (Radeon, Phoenix).
+- **Display > Noise Effect** (`PREF_EPISODIC_NOISE_FILTER`, The Lost and Damned only) decides: off, nothing is added.
+  Checked both ways in the menu and after a restart. The game saves it in the profile settings when the menu closes.
+- **Checked** in both episodes at 720p: the materials are GTA IV's, no frame without its inputs while moving and while
+  switching the scale and temporal AA; held rifle fire at 60 fps in The Ballad of Gay Tony, 121 pixels over 40 levels
+  off in the worst frame.
+- **Still by GTA IV's names only:** debug switches (`XENOS_FIXED_EXPOSURE`, `XENOS_EXPOSURE_SCALE`, the frame summary's exposure).

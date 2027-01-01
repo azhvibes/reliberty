@@ -143,8 +143,11 @@ too.
 | `taa_nojitter` (patterns) | never jitter draws whose vs/ps names contain one of the comma separated patterns (which family's jitter causes an artifact) |
 | `taa_tune` (`<gamma> <blend>`) | temporal AA variance box half-width in sigmas (default 1.25) and the still-scene history weight (default 0.97; the pass lowers it to 0.88 with motion) |
 | `taa_jitter_scale` (float) | multiplies temporal AA's jitter (20: ~9 pixels), to see which draws move together; 1 or no file: normal |
-| `taa_dynamic` (`<weight>`) | temporal AA's history weight cap on pedestrians and vehicles (the game's G-buffer stencil flags, and where they were last frame); default 0.5, 0 = no history there, negative = off |
-| `taa_union` (`<frames>`) | temporal AA's clip box also spans the previous 0-3 frames' snapshots while the camera is still (sub-pixel detail that some jitter phases miss); default 3, 0 is the plain clip |
+| `taa_dynamic` (`<weight>`) | temporal AA's history weight cap on pedestrians and vehicles (material 1 and 2 in the game's G-buffer stencil, and where they were last frame); default 0.5, 0 = no history there, negative = off |
+| `taa_union` (`<still> [<moving>]`) | temporal AA's clip box also spans the previous 0-3 frames' 3x3 boxes (sub-pixel detail that some jitter phases miss), with the camera still and moving; default 3 3, 0 is the plain clip |
+| `taa_sharpen` (`<amount>`, 0-2) | temporal AA's sharpening of the shown image (the history stays unsharpened); default 0.6, 0 = none |
+| `taa_range` (0 / 1) | 0: no test whether a pixel only repeats the jitter's cycle: temporal AA clips its history everywhere (the distant facades flicker again) and lets older frames' colours in also where the image changed (copies beside a moving phone or gun); default 1 |
+| `taa_record` (`<frames>`, up to 128) | writes temporal AA's inputs and the image it shows (with the sharpening) for that many frames to `taa_record_out/<n>.{color,depth,out,const,time}` in the debug directory (depth is two floats a pixel, depth and material stencil; `const` is the inverse and the previous view-projection, then `TaaConstants` without its matrices), then a file `done`. For trying a change of the pass offline on the same frames |
 | `taa_a2m_dither` (exists) | alpha-to-mask uses the old dither on the guest pixel grid, opaque cut-outs included (dotted roads at a raised scale, see-through sheer curtains, shimmer), A/B |
 | `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |

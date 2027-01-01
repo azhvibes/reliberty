@@ -54,6 +54,7 @@
 #include "shader/hlsl/xenos_downsample_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_edge_codes_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_taa_ps.hlsl.spirv.h"
+#include "shader/hlsl/xenos_taa_record_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_vs.hlsl.spirv.h"
 #include "shader/hlsl/copy_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
