@@ -601,10 +601,10 @@ namespace
     // Reads and removes live file <name>; false when it doesn't exist.
     bool TakeLive(const char* name, std::vector<std::string>& lines)
     {
+        if (!Debug::LiveExists(name))
+            return false;
         std::error_code ec;
         const auto path = Debug::Live(name);
-        if (!std::filesystem::exists(path, ec))
-            return false;
         {
             std::ifstream file(path);
             for (std::string line; std::getline(file, line);)

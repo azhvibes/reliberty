@@ -442,10 +442,10 @@ namespace
 
     void PollLiveCheats()
     {
+        if (!Debug::LiveExists("cheat"))
+            return;
         std::error_code ec;
         const auto path = Debug::Live("cheat");
-        if (!std::filesystem::exists(path, ec))
-            return;
         std::vector<std::string> lines;
         {
             std::ifstream file(path);

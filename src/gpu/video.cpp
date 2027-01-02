@@ -37,6 +37,7 @@
 #include <user/played_game.h>
 #include <sdl_listener.h>
 #include <xxHashMap.h>
+#include <os/file_writer.h>
 #include <os/process.h>
 
 #if defined(ASYNC_PSO_DEBUG) || defined(PSO_CACHING)
@@ -5277,12 +5278,9 @@ static bool SerializePipeline(const PipelineState& state, std::vector<uint8_t>& 
     return true;
 }
 
-static void RecordPipeline(const PipelineState& state)
+// On the file writer's thread: the disk must not hold up the render thread.
+static void WritePipelineRecord(const std::string& record)
 {
-    thread_local std::vector<uint8_t> record;
-    if (!SerializePipeline(state, record) || !g_recordedPipelines.insert(XXH3_64bits(record.data(), record.size())).second)
-        return;
-
     if (g_pipelineFile == nullptr)
     {
         static bool s_failed;
@@ -5305,6 +5303,14 @@ static void RecordPipeline(const PipelineState& state)
     }
     fwrite(record.data(), record.size(), 1, g_pipelineFile);
     fflush(g_pipelineFile);
+}
+
+static void RecordPipeline(const PipelineState& state)
+{
+    thread_local std::vector<uint8_t> record;
+    if (!SerializePipeline(state, record) || !g_recordedPipelines.insert(XXH3_64bits(record.data(), record.size())).second)
+        return;
+    os::file_writer::Queue(std::string(record.begin(), record.end()), WritePipelineRecord);
 }
 
 static RenderPipeline* CreateGraphicsPipelineInRenderThread(PipelineState pipelineState)
@@ -6501,6 +6507,7 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
     {
         LOG_ERROR("Shader cache is empty (g_shaderCacheEntryCount == 0). GTA IV shader extraction/recompilation has not been implemented yet.");
         LOG_ERROR("Expected: build with tools/build/build.sh, which recompiles the shaders from your common.rpf into build/generated/shader_cache.cpp.");
+        os::file_writer::Flush();
         std::_Exit(1);
     }
 
@@ -6518,6 +6525,7 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
     if (findResult == nullptr) {
         LOGF_ERROR("Shader of function {:x} is not found by value: {:x}", reinterpret_cast<uintptr_t>(function), hash);
         LOG_ERROR("This usually means the shader cache is incomplete for this title.");
+        os::file_writer::Flush();
         std::_Exit(1);
     }
     if (findResult != nullptr)

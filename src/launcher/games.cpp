@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include <os/logger.h>
+#include <os/file_writer.h>
 
 std::vector<InstalledGame> FindInstalledGames(const std::filesystem::path& folder)
 {
@@ -111,6 +112,7 @@ bool StartGame(const InstalledGame& game, int argc, char** argv)
         args.push_back(name.data());
     }
     args.push_back(nullptr);
+    os::file_writer::Flush();
     fflush(nullptr);
     execv(path.c_str(), args.data());
     LOGFN_ERROR("Could not start {}: {}", path, strerror(errno));

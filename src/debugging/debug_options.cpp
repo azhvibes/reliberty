@@ -3,9 +3,13 @@
 #ifdef RELIBERTY_DEBUG_TOOLS
 
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <toml++/toml.hpp>
 #include <user/paths.h>
 
@@ -91,6 +95,56 @@ namespace Debug
     std::filesystem::path Live(const char* name)
     {
         return LiveDirectory() / name;
+    }
+
+    namespace
+    {
+        struct LiveNames
+        {
+            std::mutex mutex;
+            std::unordered_set<std::string> names;
+
+            LiveNames()
+            {
+                List();
+                std::thread([this]
+                {
+                    while (true)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                        List();
+                    }
+                }).detach();
+            }
+
+            void List()
+            {
+                std::unordered_set<std::string> found;
+                std::error_code ec;
+                for (std::filesystem::directory_iterator it(LiveDirectory(), ec), end; !ec && it != end; it.increment(ec))
+                    found.insert(it->path().filename().string());
+                std::lock_guard lock(mutex);
+                names.swap(found);
+            }
+        };
+    }
+
+    bool LiveExists(const char* name)
+    {
+        static LiveNames* s_live = new LiveNames(); // never destroyed: its thread runs until the process is gone
+        {
+            std::lock_guard lock(s_live->mutex);
+            if (!s_live->names.contains(name))
+                return false;
+        }
+        // The list may be older than the caller's own removal of the file.
+        std::error_code ec;
+        return std::filesystem::exists(Live(name), ec);
+    }
+
+    FILE* OpenLive(const char* name)
+    {
+        return LiveExists(name) ? OpenHostFile(Live(name), "r") : nullptr;
     }
 }
 

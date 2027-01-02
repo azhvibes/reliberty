@@ -197,7 +197,7 @@ bool ThreadProfile::Enabled()
     if (s_checkedSecond.exchange(second) != second)
     {
         std::error_code ec;
-        s_live = std::filesystem::exists(Debug::Live("thread_log"), ec);
+        s_live = Debug::LiveExists("thread_log");
     }
     return s_live;
 }
