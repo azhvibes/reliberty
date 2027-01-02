@@ -222,6 +222,16 @@ void MenuKit::Canvas::Frame(const Rect& r, ImU32 color, float thickness, float r
     list->AddRect(ImVec2(a.x + half, a.y + half), ImVec2(b.x - half, b.y - half), color, radius * scale, 0, t);
 }
 
+void MenuKit::Canvas::Bar(const Rect& r, ImU32 color) const
+{
+    const ImVec2 at = At(r.x, r.y);
+    const float x = std::round(at.x), y = std::round(at.y), height = std::max(4.0f, std::round(r.h * scale));
+    const float radius = height * 0.5f, width = std::max(height, r.w * scale);
+    list->PathArcTo(ImVec2(x + radius, y + radius), radius, IM_PI * 0.5f, IM_PI * 1.5f);
+    list->PathArcTo(ImVec2(x + width - radius, y + radius), radius, -IM_PI * 0.5f, IM_PI * 0.5f);
+    list->PathFillConvex(color);
+}
+
 void MenuKit::Canvas::Dot(float x, float y, float diameter, ImU32 color) const
 {
     list->AddCircleFilled(At(x, y), diameter * 0.5f * scale, color);
