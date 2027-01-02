@@ -2347,6 +2347,19 @@ Walking out of the first apartment on a first launch with a cold driver cache: 7
 creation on the render thread in all (176 pipelines, at most 0.2 ms each once the save is loaded),
 against 3.7 s with `NO_SHADER_PRECOMPILE` (single pipelines up to 142 ms, one frame of 1.4 s).
 
+### No sun shadows on NVIDIA (2027-01-01, GitHub issue #27)
+
+With the crash fixed, the game ran on NVIDIA without any sun shadows. Linked pipelines take their
+stencil operations from `vkCmdSetStencilOpEXT`, and `setDynamicGraphicsState` (plume patch) passed
+them as fail, depth fail, pass. Vulkan's order is fail, pass, depth fail. The rects that mark the
+sectors of the sun shadow map (`shadowsmartblit/0`, stencil 0x7F, REPLACE on pass) then marked
+nothing, every caster failed the stencil test and the map stayed empty.
+
+It is not driver-specific: `RELIBERTY_FORCE_SHADER_PRECOMPILE=1` shows it on RADV too. Check that
+path with a picture of a sunny street against a run without the switch, not only for crashes.
+`framedump.request` with `after shadowsmartblit/10` reads the map back: 65.5% of the texels have a
+caster at the end of `walk-out2` on both paths, 0% before the fix.
+
 ## Minimap line at 1080p (2026-12-07, issue #5)
 
 A one-pixel vertical line of the radar map sits just left of the minimap at 1920x1080, for the
