@@ -575,7 +575,7 @@ static xxHashMap<std::unique_ptr<RenderPipeline>> g_pipelines;
 static std::atomic<uint32_t> g_pipelineCreates, g_pipelinesTotal;
 static std::atomic<uint64_t> g_pipelineCreateNs, g_pipelineCreateMaxNs;
 static std::atomic<uint32_t> g_pipelinesPrecompiledUsed;
-// Fast-linked shader libraries (NVIDIA, or FORCE_SHADER_PRECOMPILE). Depth, stencil and cull are
+// Fast-linked shader libraries (WantShaderLibraries). Depth, stencil and cull are
 // dynamic, so they are not part of the pipeline hash.
 static bool g_useShaderLibraries = false;
 
@@ -6536,20 +6536,11 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
 // Runs before the guest thread starts (main.cpp): rebuilds the recorded pipelines' shaders and
 // vertex declarations here, then compiles the pipelines on worker threads. The objects get an extra
 // reference, so the game never frees them and the pointers (part of the pipeline hash) stay valid.
+// Every driver measured so far is slow to compile at the first draw (docs/engine-notes.md, "On every
+// GPU"); compiling here costs seconds once and about 0.1 s at later starts.
 static bool WantShaderLibraries()
 {
-    if (Debug::Get("NO_SHADER_PRECOMPILE") != nullptr || !g_capabilities.graphicsPipelineLibraryFastLinking)
-        return false;
-    if (Debug::Get("FORCE_SHADER_PRECOMPILE") != nullptr)
-        return true;
-#ifdef _WIN32
-    // Every Windows driver measured so far is slow to compile at the first draw: 6.9 s in all on AMD
-    // for the first walk outside, against 13 s here once and 0.1 s at later starts.
-    return true;
-#else
-    // RADV compiles quickly enough at the draw.
-    return g_device->getDescription().vendor == RenderDeviceVendor::NVIDIA;
-#endif
+    return Debug::Get("NO_SHADER_PRECOMPILE") == nullptr && g_capabilities.graphicsPipelineLibraryFastLinking;
 }
 
 static bool WantBlockingRecordedCompile()
