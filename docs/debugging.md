@@ -205,6 +205,7 @@ file system: it can hold up a frame (`docs/engine-notes.md`, "A freeze every 30 
 | `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |
 | `shadow_bias` (number) | depth bias of the sun shadow compares, filtered or not (units of the stored shadow map value). Absent: 0 for the guest-size map, 0.0002 for a finer one (the guest texel margin, issue #3). A file replaces that, including 0 |
+| `shadow_rotate` (0 or 1) | 0: the sun shadow kernel keeps the game's angle while temporal AA runs, instead of turning with the jitter (every other pixel column of shadow edges differs again), A/B |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
 | `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |
