@@ -6,6 +6,7 @@
 #include <kernel/function.h>
 #include "ppc_context.h"
 #include <kernel/thread_profile.h>
+#include <reports/crash_report.h>
 
 constexpr size_t PCR_SIZE = 0xAB0;
 constexpr size_t TLS_SIZE = 0x100; // minimum; the executable's TLS info can make it larger
@@ -94,6 +95,7 @@ static void* GuestThreadFunc(void* arg)
 static void* GuestThreadFunc(GuestThreadHandle* hThread)
 {
 #endif
+    CrashReport::InitThread();
     hThread->suspended.wait(true);
     GuestThread::Start(hThread->params);
     // HACK(1)

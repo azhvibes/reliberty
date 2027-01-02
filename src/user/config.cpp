@@ -876,6 +876,22 @@ void Config::Load()
     MigrateBindings();
 }
 
+void Config::LoadEarly(IConfigDef& def)
+{
+    std::ifstream in(GetConfigPath());
+    if (!in.is_open())
+        return;
+    try
+    {
+        toml::parse_result toml = toml::parse(in);
+        def.ReadValue(toml);
+    }
+    catch (const toml::parse_error&)
+    {
+        // Load reports it.
+    }
+}
+
 const std::string& Config::GetGame()
 {
     return g_configGame;

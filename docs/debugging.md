@@ -1,6 +1,56 @@
 # Debugging
 
-Dev builds (`*-dev` presets) include the debugging tools; release builds compile them out.
+Dev builds (`*-dev` presets) include the debugging tools; release builds compile them out. Logs and
+crash reports are in every build.
+
+## Logs and crash reports
+
+Every run of a game makes a folder `<yyyymmdd-hhmmss>-<game>` in:
+
+| | |
+|---|---|
+| Linux | `~/.local/share/reliberty/logs/` (`$XDG_DATA_HOME/reliberty/logs/` where that is set) |
+| Windows | `%LOCALAPPDATA%\reliberty\logs\`, that is `C:\Users\<user>\AppData\Local\reliberty\logs\` |
+| Portable mode | `logs` next to the executable |
+
+It holds:
+
+| File | Content |
+|---|---|
+| `log.txt` | the log, with seconds since the start: build, system, processor, memory, settings that are not the default, GPU and driver, then what the game and the engine log. What libraries print to stderr is in it too (Vulkan errors such as `vkQueueSubmit failed`) |
+| `log-later-1.txt`, `log-later-2.txt` | only of long runs: `log.txt` stops at 8 MB, and what follows goes to these two in turn, so the start and the last 8-16 MB are kept |
+| `crash.txt` | after a crash: signal or exception, the address, the thread, registers, the call stack and the guest's registers and stack |
+| `crash.dmp` | Windows, after a crash: a minidump (stacks, registers, modules; no heap, no game data) for WinDbg or lldb |
+
+- A log that ends with `Ended normally` is one of a run that was quit. Without that line and without
+  `crash.txt` the game was killed, or hung and was ended by the user.
+- **Keep logs** in PC settings > General (`KeepLogs` under `[System]`, default 10) is how many runs are
+  kept. When there are that many, the oldest are removed before a new one is made. `-1` (All) removes
+  none; `0` (Off) writes no logs and no crash reports, and on Windows leaves a crash to the system's own
+  error reporting. What is there already stays when it is turned off.
+- The home folder is written as `~` and the user's name in other paths as `<user>`. `crash.dmp` is not
+  cleaned: it can contain paths.
+- Windows: with stderr sent to a file or pipe, what libraries print goes there and not into the log.
+
+**Reading `crash.txt`.** Addresses are `module+offset`, with the function for the executable's own code:
+`reliberty-builder` and `tools/build` leave the symbol table in the executable, and the crash handler
+looks the names up in it, so nothing of the player's build is needed. Names are mangled (`c++filt`);
+`_Z12sub_82120000R10PPCContextPh` is the recompiled guest function at 0x82120000. Small functions
+are inlined into their callers, and functions without a symbol show as the one before them with a large
+offset.
+
+**How it works** (`src/reports/`). `run_log.cpp` is the folder and the log, whose lines the file writer's
+thread writes (`src/os/file_writer.h`); a crash waits for it, 2 s at most. `crash_report_*.cpp` are the
+handlers. They run in a broken process: no allocation, no locks where it can be helped, and each part of
+the report written before the next is tried. On Linux it is a signal handler on a stack of its own, with a
+15 s limit; then the default action follows (a core dump where the system keeps them). On Windows the
+crashed thread hands over to two threads made at the start, one for the text and one for the minidump;
+then the game ends, without Windows' own error window. Afterwards the launcher shows where the report is
+(`reliberty --crash-report <folder>`): on Linux the handler starts it, on Windows the launcher that waits
+for the game does, so there is no window for a game started without it.
+
+`test/desktop/crash-test.sh` crashes a dev build in several ways (live file `crash`) and checks the
+reports.
 
 ## Switches
 
@@ -132,6 +182,7 @@ file system: it can hold up a frame (`docs/engine-notes.md`, "A freeze every 30 
 |---|---|
 | `screenshot` (touch) | write the next frame to `screenshot.ppm` (`screenshot.f32` for R32F, `screenshot-rgba.f32` for half-float RGBA targets: header width, height, then float32 RGBA); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur); 8-bit RGBA resolves (G-buffers) also write their alpha to `screenshot-alpha.pgm` |
 | `trace` (touch) | trace the next frame into the log |
+| `crash` (`segv`, `null-call`, `abort`, `throw` or `stack`) | crash on the GPU command thread (`throw`: on a new thread), to test the crash report |
 | `gpu_profile` (touch, or `draws`) | profile the next frame's GPU time as `GPU_PROFILE_FRAME` does (`draws`: also per draw, as `GPU_PROFILE_DRAWS`), in a game that is already running; looked at every 30 frames |
 | `framedump.request` (lines) | read back several things from one frame (see Frame dumps); `framedump.busy` exists until `framedump/` is written |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |

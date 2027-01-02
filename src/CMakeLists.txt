@@ -32,6 +32,10 @@ set(RELIBERTY_CXX_SOURCES
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp"
 
     "debugging/debug_options.cpp"
+    "reports/run_log.cpp"
+    "reports/crash_test.cpp"
+    "$<$<PLATFORM_ID:Linux>:reports/crash_report_linux.cpp>"
+    "$<$<PLATFORM_ID:Windows>:reports/crash_report_windows.cpp>"
 
     "kernel/imports.cpp"
     "kernel/aes_ecb.cpp"
@@ -166,6 +170,14 @@ GenerateVersionSources(
     SHOW_GIT_INFO ${SHOW_GIT_INFO_AND_BUILD_TYPE}
     SHOW_BUILD_TYPE ${SHOW_GIT_INFO_AND_BUILD_TYPE}
 )
+
+# What logs and crash reports call this build: the release's tag (RELIBERTY_VERSION, as in make_bundle.py)
+# and the commit. The version above is the engine's own and does not follow releases.
+find_package(Git)
+execute_process(COMMAND ${GIT_EXECUTABLE} -C "${CMAKE_SOURCE_DIR}" rev-parse --short HEAD
+    OUTPUT_VARIABLE RELIBERTY_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+string(STRIP "$ENV{RELIBERTY_VERSION} ${RELIBERTY_COMMIT}" RELIBERTY_BUILD_ID)
+configure_file("res/build_id.h.template" "${CMAKE_CURRENT_BINARY_DIR}/build_id.h" @ONLY)
 
 # The engine is two kinds of static library (docs/building.md "The engine's libraries"):
 #   reliberty_shared     libreliberty.a: everything that does not depend on the game, compiled once

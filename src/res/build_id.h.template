@@ -1,0 +1,4 @@
+#pragma once
+
+// Generated (src/CMakeLists.txt): "v0.10.0 1a2b3c4", or the commit alone.
+#define RELIBERTY_BUILD_ID "@RELIBERTY_BUILD_ID@"

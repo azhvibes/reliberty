@@ -140,8 +140,22 @@ own (`config-<game>.toml` next to `config.toml`). Episodes from Liberty City kee
 |---|---|---|
 | Settings (`config.toml`) | `~/.config/reliberty/` | `%APPDATA%\reliberty\` |
 | Saves, bookmarks | `~/.local/share/reliberty/` | `%LOCALAPPDATA%\reliberty\` |
+| Logs, crash reports | `~/.local/share/reliberty/logs/` | `%LOCALAPPDATA%\reliberty\logs\` |
 
-A `portable.txt` next to the executable keeps both in that folder instead.
+A `portable.txt` next to the executable keeps them all in that folder instead.
+
+**Reporting a problem:** every run leaves a folder with the log and, after a crash, a crash report. It is
+named after the date, time and game, for example:
+
+- Linux: `~/.local/share/reliberty/logs/20270102-001401-gta4-us/`
+- Windows: `C:\Users\<you>\AppData\Local\reliberty\logs\20270102-001401-gta4-us\`
+
+After a crash, **Open the report's folder** in the window that appears takes you there. Otherwise, on
+Windows press Win+R and enter `%LOCALAPPDATA%\reliberty\logs` (`AppData` is hidden in Explorer); on Linux
+open `~/.local/share/reliberty/logs` in the file manager. Put the folder of the run that went wrong in a
+zip file and attach it to your [issue](https://github.com/azhvibes/reliberty/issues). Nothing is sent by
+itself; [what is in it](docs/debugging.md#logs-and-crash-reports). The last 10 runs are kept; **Keep logs**
+in PC settings > General changes that or turns logs off.
 
 `--skip-intro` (or **Skip intro** in PC settings > General, `SkipIntro = true` under `[System]`)
 goes straight from the start to loading the save. `--episode tlad` or `--episode tbogt` starts

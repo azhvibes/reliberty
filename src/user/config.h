@@ -188,6 +188,8 @@ public:
     // config.toml holds the settings of all games; config-<game>.toml those a game has of its own.
     static void Load();
     static void Save();
+    // One setting of config.toml, before Load: for what has to be there when Load runs (the log).
+    static void LoadEarly(IConfigDef& def);
 
     // The game whose own settings are in effect (PlayedGame::key), or none (empty). Replaces the
     // previous game's; Load must have run.

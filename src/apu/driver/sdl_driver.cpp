@@ -5,6 +5,7 @@
 #include <os/logger.h>
 #include <ui/game_window.h>
 #include <user/config.h>
+#include <reports/crash_report.h>
 
 static PPCFunc* g_clientCallback{};
 static uint32_t g_clientCallbackParam{}; // pointer in guest memory
@@ -73,6 +74,7 @@ static std::atomic<uint64_t> g_statCallbackNs;
 
 static void AudioThread()
 {
+    CrashReport::InitThread();
     using namespace std::chrono_literals;
 
     GuestThreadContext ctx(0);

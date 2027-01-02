@@ -39,6 +39,8 @@ last one. What belongs to the launcher or the menus themselves is always shared.
   game has does not link.
 - On Linux the game replaces the launcher's process. On Windows the launcher waits for it, hidden, so
   that whatever started it (Steam, a script) sees the game's end and exit code.
+- `--crash-report <folder>` shows that a game crashed and where its report is (`debugging.md` "Logs and
+  crash reports"). The games' crash handler (Linux) or the waiting launcher (Windows) starts it.
 - Both menus use only an ImGui draw list's vertices, no callbacks and no shaders of their own: the game
   draws them with Vulkan, the launcher with whatever SDL finds.
 - The menus are designed for 1920x1080, drawn at 90 % of that and scaled to the window; **Menu size**

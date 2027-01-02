@@ -4,10 +4,13 @@
 #include <user/paths.h>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 
 #include <os/logger.h>
 #include <os/file_writer.h>
+#include <os/process.h>
+#include <reports/run_log.h>
 
 std::vector<InstalledGame> FindInstalledGames(const std::filesystem::path& folder)
 {
@@ -92,11 +95,40 @@ bool StartGame(const InstalledGame& game, int, char**)
     return true;
 }
 
+// A crash window of its own, which this process does not wait for: whoever started reliberty is told at
+// once that the game has ended. On Linux the game's crash handler does this (crash_report_linux.cpp).
+static void ShowCrash(DWORD code, std::chrono::system_clock::time_point start)
+{
+    const std::filesystem::path folder = RunLog::FindRun(start);
+    std::error_code ec;
+    if (folder.empty())
+        return;
+    if (!std::filesystem::exists(folder / "crash.txt", ec))
+    {
+        // Ended by Windows without a word to the game (a fail-fast, a corrupted stack).
+        if (code < 0xC0000000 || code == STATUS_CONTROL_C_EXIT)
+            return;
+        std::ofstream(folder / "crash.txt") << fmt::format("The game ended with exit code 0x{:08X} and could not write a report.\n", code);
+    }
+    const std::filesystem::path self = os::process::GetExecutablePath();
+    std::wstring command = L"\"" + self.wstring() + L"\" --crash-report \"" + folder.wstring() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+        return;
+    AllowSetForegroundWindow(process.dwProcessId);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
 int WaitForGame()
 {
     DWORD code = 0;
+    const auto start = std::chrono::system_clock::now() - std::chrono::seconds(2); // it may have begun already
     WaitForSingleObject(g_process, INFINITE);
     GetExitCodeProcess(g_process, &code);
+    ShowCrash(code, start);
     return int(code);
 }
 #else

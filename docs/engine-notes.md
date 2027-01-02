@@ -2873,8 +2873,8 @@ Single frames of 130-230 ms on a Windows machine, otherwise at a steady 60 fps, 
 - **The log**: every line was written by the thread that logged it, and the game thread logs in almost every frame. Release
   builds have this too when their output goes to a file. Now `src/os/file_writer.h` queues the lines, and the
   records of new pipelines from the render thread, for a thread of its own. A write held up for 50 ms or more leaves
-  `[Disk] held up a write for N ms` in the log. Exits call `os::file_writer::Flush`; a crash without a handler can
-  lose the lines of its last moment.
+  `[Disk] held up a write for N ms` in the log. The log of each run (`src/reports/run_log.cpp`) goes the same way. Exits
+  and the crash handlers call `os::file_writer::Flush`; a game that is killed can lose the lines of its last moment.
 - **Measured on Windows** (4K, `walk-out2`), slowest frame of the 300 around a commit in a quiet stretch: 130 ms before,
   143 ms with only the log change, 30 ms with both, with the disk held up for 115-138 ms in all three. The first commit
   of each run fell among the shader compiles of an empty driver cache (frames of 170-190 ms with or without a commit),
@@ -2883,6 +2883,6 @@ Single frames of 130-230 ms on a Windows machine, otherwise at a steady 60 fps, 
   change, 24 ms at most outdoors with both, and only the writer thread held up.
 - **How to find such calls:** an `LD_PRELOAD` library that holds up `open`, `stat`, `fopen`, ... in the game's folders for
   a moment and logs thread and path. Delaying only the output one suspects hides the others.
-- **Still on the calling thread:** the few `fprintf(stderr, ...)` lines (`[Heap] physical` every 15 s or more), a live file
+- **Still on the calling thread:** the few `fprintf(stderr, ...)` lines (at the start and on errors), a live file
   that stays there (`frame_timeline`, `taa`, ...), and the game's own files: opened when it loads, not seen in the walk.
 - **Compare one run at a time:** two at once shared the GPU and made the fixed build look slower (31 against 21 ms).

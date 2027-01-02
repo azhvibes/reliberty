@@ -559,6 +559,14 @@ namespace
             key.slots = 1;
             e.push_back(Of(std::move(key), "", "cheats"));
         }
+        e.push_back(Heading("Logs"));
+        e.push_back(Of(Choice<int32_t>("Keep logs", "How many runs\u2019 logs and crash reports are kept. When there are that many, the oldest is removed as the game starts. "
+            "They stay on this device; attach one when you report a problem.", Config::KeepLogs,
+            { { 0, { "Off", "No logs and no crash reports" } }, { 5, { "5 runs", "" } }, { 10, { "10 runs", "" } }, { 20, { "20 runs", "" } }, { 50, { "50 runs", "" } },
+              { -1, { "All", "None is ever removed" } } })));
+        e.back().setting.fixed = "The same for all games";
+        if (g_host->InGame())
+            e.back().setting.when = "the next time the game starts";
         g_tabs.push_back(std::move(general));
     }
 

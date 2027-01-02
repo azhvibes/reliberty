@@ -1,6 +1,7 @@
 #include <os/logger.h>
 #include <os/file_writer.h>
 #include <debugging/debug_options.h>
+#include <reports/run_log.h>
 
 #include <cstdio>
 #include <system_error>
@@ -51,5 +52,6 @@ static void WriteLine(const std::string& line)
 
 void os::logger::Log(const std::string_view str, ELogType type, const char* func)
 {
+    RunLog::Write(func ? fmt::format("[{}] {}", func, str) : std::string(str));
     file_writer::Queue(func ? fmt::format("[{}] {}", func, str) : std::string(str), WriteLine);
 }

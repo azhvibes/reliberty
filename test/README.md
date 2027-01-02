@@ -44,6 +44,14 @@ for the screen as shown, imgui overlays such as the cheats menu included, take s
 `test/desktop/screen.sh <out.png>` in `PRESHOT` (e.g. after `echo "open vehicles" >
 build/run-x64/live/cheat`).
 
+`test/desktop/crash-test.sh` crashes a dev build in five ways (`segv`, `null-call`, `abort`, `throw`,
+`stack`), each in a run of its own, and checks the log and crash report it leaves and that the crash
+window closes with its display. `BIN=<launcher>.exe WAIT=30` does the same with a Windows build under Wine.
+Wine calls no handler after a stack overflow, so `stack` is skipped there: check it on real Windows.
+
+`test/desktop/log-test.sh` starts a build with old runs in its `logs` folder and checks which of them are
+left for the values of `KeepLogs`.
+
 The virtual KWin runs in a session of its own (private D-Bus, `XDG_RUNTIME_DIR` under `/tmp`,
 KDE configuration), so it does not touch the desktop: on the desktop's bus it took over the
 global shortcuts (Alt+Tab), and its portals unmounted the desktop's document portal
