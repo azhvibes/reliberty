@@ -34,6 +34,7 @@
 #include <patches/gta4_test_switches.h>
 #include <user/config.h>
 #include <user/paths.h>
+#include <user/played_game.h>
 #include <sdl_listener.h>
 #include <xxHashMap.h>
 #include <os/process.h>
@@ -575,7 +576,7 @@ static xxHashMap<std::unique_ptr<RenderPipeline>> g_pipelines;
 static std::atomic<uint32_t> g_pipelineCreates, g_pipelinesTotal;
 static std::atomic<uint64_t> g_pipelineCreateNs, g_pipelineCreateMaxNs;
 static std::atomic<uint32_t> g_pipelinesPrecompiledUsed;
-// Fast-linked shader libraries (NVIDIA, or FORCE_SHADER_PRECOMPILE). Depth, stencil and cull are
+// Fast-linked shader libraries (WantShaderLibraries). Depth, stencil and cull are
 // dynamic, so they are not part of the pipeline hash.
 static bool g_useShaderLibraries = false;
 
@@ -6536,13 +6537,11 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
 // Runs before the guest thread starts (main.cpp): rebuilds the recorded pipelines' shaders and
 // vertex declarations here, then compiles the pipelines on worker threads. The objects get an extra
 // reference, so the game never frees them and the pointers (part of the pipeline hash) stay valid.
+// Every driver measured so far is slow to compile at the first draw (docs/engine-notes.md, "On every
+// GPU"); compiling here costs seconds once and about 0.1 s at later starts.
 static bool WantShaderLibraries()
 {
-    if (Debug::Get("NO_SHADER_PRECOMPILE") != nullptr || !g_capabilities.graphicsPipelineLibraryFastLinking)
-        return false;
-    if (Debug::Get("FORCE_SHADER_PRECOMPILE") != nullptr)
-        return true;
-    return g_device->getDescription().vendor == RenderDeviceVendor::NVIDIA;
+    return Debug::Get("NO_SHADER_PRECOMPILE") == nullptr && g_capabilities.graphicsPipelineLibraryFastLinking;
 }
 
 static bool WantBlockingRecordedCompile()
@@ -6595,6 +6594,26 @@ static void FinishCompileProgress()
     g_frame = 0;
 }
 
+// In the look of the launcher and PC settings, the bar in the colour of the game that starts.
+static void DrawCompileProgress(const char* label, uint32_t done, uint32_t total)
+{
+    using MenuKit::Color;
+    constexpr float kBarWidth = 0.375f, kBarHeight = 10.0f; // the width as a part of the screen's
+    constexpr float kTextSize = 36.0f, kTextAbove = 40.0f;
+    const auto canvas = MenuKit::Canvas::Make(ImGui::GetBackgroundDrawList(), ImGui::GetIO().DisplaySize, 1.0f,
+        std::clamp(float(Config::MenuScale), 0.5f, 2.0f));
+    const auto text = [&](uint32_t count) { return fmt::format("{}: {}/{}", label, count, total); };
+    // Large menus: the bar is never shorter than the text.
+    const float width = std::max(canvas.width * kBarWidth, canvas.TextWidth(text(total), kTextSize));
+    MenuKit::Rect bar{ (canvas.width - width) * 0.5f, (canvas.height - kBarHeight) * 0.5f, width, kBarHeight };
+    canvas.Text(bar.x, bar.y - kTextAbove, text(done), kTextSize, Color(0xFFFFFF));
+    canvas.Bar(bar, Color(0x3A3A3A));
+    if (done == 0 || total == 0)
+        return;
+    bar.w *= std::min(1.0f, float(done) / float(total));
+    canvas.Bar(bar, Color(PlayedGame::Of(g_game.id, App::s_episode).accent));
+}
+
 static void PresentCompileProgress(const char* label, uint32_t done, uint32_t total)
 {
     static auto s_last = std::chrono::steady_clock::time_point{};
@@ -6634,14 +6653,7 @@ static void PresentCompileProgress(const char* label, uint32_t done, uint32_t to
     ImGui_ImplSDL3_NewFrame();
     ImGui::GetIO().DisplaySize = ImVec2(float(g_swapChain->getWidth()), float(g_swapChain->getHeight()));
     ImGui::NewFrame();
-    const ImVec2 center(g_swapChain->getWidth() * 0.5f, g_swapChain->getHeight() * 0.5f);
-    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::Begin("##shader-precompile", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::TextUnformatted(label);
-    const float fraction = total == 0 ? 0.0f : float(done) / float(total);
-    ImGui::ProgressBar(fraction, ImVec2(360.0f, 0.0f));
-    ImGui::Text("%u / %u", done, total);
-    ImGui::End();
+    DrawCompileProgress(label, done, total);
     ImGui::Render();
 
     auto* swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
@@ -6658,12 +6670,7 @@ static void PresentCompileProgress(const char* label, uint32_t done, uint32_t to
     commandList->begin();
     commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::COLOR_WRITE));
     commandList->setFramebuffer(framebuffer.get());
-    RenderColor clear;
-    clear.r = 0.02f;
-    clear.g = 0.02f;
-    clear.b = 0.04f;
-    clear.a = 1.0f;
-    commandList->clearColor(0, clear);
+    commandList->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
     if (ImGui::GetDrawData() != nullptr && ImGui::GetDrawData()->CmdListsCount != 0)
         RecordImGui(0, 0);
     commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));

@@ -2295,14 +2295,14 @@ pipeline state, so the recorded list does not cover a first launch or a material
 drawn. `vkCreateShaderModule` does not compile anything. The compile is pipeline creation, and
 plume was passing a null pipeline cache.
 
-On NVIDIA, when the device advertises `graphicsPipelineLibraryFastLinking` together with dynamic
-rendering and extended dynamic state, every shader in the cache is compiled before the guest
+On every GPU since 2027-01-02 (NVIDIA only before, see "On every GPU" below), when the device advertises `graphicsPipelineLibraryFastLinking` together with dynamic rendering and
+extended dynamic state, every shader in the cache is compiled before the guest
 starts. A shader becomes one pre-rasterization or fragment library per spec-constant value the
 game's draws use with it: alpha test on or off, times render target 0 plain, 7e3 float, or 7e3
 float with blending. Vertex shaders are compiled with and without depth clamp, pixel shaders at
 sample count 1, the only one the host surfaces have. The window shows the count while that runs, then links whatever
-`pipelines.bin` already has, and only then starts the guest. RADV, AMD's Windows driver and Adreno
-keep the background replay from the section above and do not wait.
+`pipelines.bin` already has, and only then starts the guest. Drivers without fast linking keep the
+background replay from the section above and do not wait (NVIDIA waits, see below).
 
 A library is not tied to blend, vertex format or stencil. Those are separate libraries, created
 when a draw needs them, and the link is the remaining cost. Depth test, depth write, depth
@@ -2316,8 +2316,7 @@ copies and resolves stay on render passes.
 The driver's pipeline cache is loaded from and saved to `pipeline_cache.bin` next to
 `pipelines.bin`. A driver update ignores a blob from another driver (`pipelineCacheUUID`).
 
-`FORCE_SHADER_PRECOMPILE` runs this path on any GPU that can fast-link, so it can be timed where
-there is no NVIDIA machine. `NO_SHADER_PRECOMPILE` skips it. If the device is NVIDIA but cannot
+`NO_SHADER_PRECOMPILE` skips this path. If the device is NVIDIA but cannot
 fast-link, the same screen waits until `pipelines.bin` has finished compiling, and materials the
 file has never seen still compile on the render thread. The `pipelines:` line of the frame stats
 is the measurement: time spent in `vkCreateGraphicsPipelines` on the render thread. A multi-millisecond
@@ -2330,7 +2329,7 @@ v0.10.0 crashed in `nvoglv64.dll` (0xC0000005) on NVIDIA as soon as the shader c
 done; reproduced on an RTX 3090 (driver 610.74). The pipeline libraries were not the cause. The
 progress screen drew with `g_commandLists[0]`, which `CreateHostDevice` leaves open for the game's
 first frame, so it was reset, submitted and closed, and the game's first barrier went into a closed
-command buffer. RADV lets that pass, which is why `FORCE_SHADER_PRECOMPILE` did not show it. The
+command buffer. RADV lets that pass, which is why forcing the path there did not show it. The
 screen now draws with the swap chain blit list.
 
 The same test showed the compile doing ten times the work it should:
@@ -2355,10 +2354,76 @@ them as fail, depth fail, pass. Vulkan's order is fail, pass, depth fail. The re
 sectors of the sun shadow map (`shadowsmartblit/0`, stencil 0x7F, REPLACE on pass) then marked
 nothing, every caster failed the stencil test and the map stayed empty.
 
-It is not driver-specific: `RELIBERTY_FORCE_SHADER_PRECOMPILE=1` shows it on RADV too. Check that
-path with a picture of a sunny street against a run without the switch, not only for crashes.
+It is not driver-specific: RADV shows it on this path too. Check the path with a picture of a sunny
+street against a run with `NO_SHADER_PRECOMPILE`, not only for crashes.
 `framedump.request` with `after shadowsmartblit/10` reads the map back: 65.5% of the texels have a
 caster at the end of `walk-out2` on both paths, 0% before the fix.
+
+### On every GPU (2027-01-02)
+
+AMD's drivers also compile slowly at the first draw, so the path is no longer limited to NVIDIA.
+Windows: measured on an RX 9060 XT and Ryzen 7 5700X (8 compile threads), GTA IV, 4K,
+`walk-out2`, one run each, in this order, with the driver's own cache (`VkCache`) and the user folder
+empty before each cold run:
+
+| | normal, cold | normal, second start | libraries, cold | libraries, second start |
+|---|---|---|---|---|
+| compile before the guest | - | - | 12.9 s | 0.12 s |
+| first 300 frames shown after | 7.4 s | 7.1 s | 20.7 s | 7.6 s |
+| pipeline creation on the render thread | 6923 ms | 304 ms | 50 ms | 17 ms |
+| longest single pipeline | 577 ms | 71 ms | 6.0 ms | 10.5 ms |
+| GPU frame time, scene held still (median of 6) | 13.69 ms | 13.72 ms | 13.72 ms | 13.68 ms |
+| private memory | 5768 MB | 5737 MB | 6264 MB | 6087 MB |
+| `pipeline_cache.bin` | - | 2.0 MB | 19.1 MB | 19.1 MB |
+
+- The wait comes once, and again after the driver's cache is lost (a driver update). Fewer cores wait
+  longer.
+- The second normal start still compiled 12 pipelines at the draw, because traffic and pedestrians
+  differ from run to run. The recorded list only covers what was drawn before.
+- Linked pipelines cost the GPU about 3% here. The equal times in the table hide it, because with
+  vsync the card has time to spare and lowers its clock. Four more runs on one spot without traffic,
+  reading the core clock through AMD's ADL (16 samples per run, 1.2-2.0 GHz, medians 1.74-1.80):
+  GPU time times clock is 24.7 and 24.4 million cycles per frame with the libraries, 23.6 and 23.9
+  without. The clock moves a lot within a run, so take the size as rough. The runs in the table hold 60 fps outdoors with and without the libraries. Optimized
+  pipelines linked in the background should remove the cost (not tried).
+- The libraries cost 350-500 MB of private memory.
+- The sun shadows are there in all four runs (this needs the stencil fix above).
+- The one frame of 584-595 ms in three of the runs is the `time_scale` and profiling at the end of
+  the test, not a compile.
+
+Linux: RADV on a laptop's integrated GPU, 720p at 1x, `walk-out2`, an empty Mesa cache of its own
+(`MESA_SHADER_CACHE_DIR`) and an empty user folder before each cold run, one run each. "Normal" is
+`NO_SHADER_PRECOMPILE`; "worst frame" leaves out the block with the save load. The rows with 4 threads
+(`taskset`) and the first two with 12 were measured with the path forced on the build of the stencil fix:
+
+| | before the guest | on the render thread | longest pipeline | worst frame |
+|---|---|---|---|---|
+| 12 threads, normal, cold | - | 1120 ms | 29.3 ms | 176 ms |
+| 12 threads, libraries, cold | 2930 ms | 8 ms | 0.2 ms | 20 ms |
+| 4 threads, normal, cold | - | 1438 ms | 44.2 ms | 218 ms |
+| 4 threads, libraries, cold | 5252 ms | 10 ms | 1.0 ms | 28 ms |
+| 12 threads, normal, cold (this build) | - | 1231 ms | 30.4 ms | 172 ms |
+| 12 threads, libraries, cold (this build) | 2524 ms | 8 ms | 0.5 ms | 20 ms |
+| 12 threads, normal, second start (this build) | - | 15 ms | 15.4 ms | 30 ms |
+| 12 threads, libraries, second start (this build) | 61 ms | 3 ms | 0.2 ms | 19 ms |
+
+- An earlier note here gave RADV 110 ms in all for this walk. That was with a Mesa cache that was
+  already filled. Use an empty one when the first launch is the question.
+- Anonymous memory at the second start: 348 MB with the libraries, 277 MB without. After the cold
+  runs it was 346 MB and 691 MB: compiling during play left more behind than the libraries take.
+- No GPU cost is given for RADV. The core clock read about 900 MHz normal and 1580 MHz with the
+  libraries (not explained), so neither GPU time nor GPU time times clock compares the two. Package
+  power was 28.2 and 28.3 W normal, 29.4 and 28.9 W with the libraries.
+- The sun shadows on the street outside the first apartment are the same on both paths.
+
+Episodes from Liberty City has 5927 libraries. On Linux the opening of The Lost and Damned looks the
+same on both paths (a night scene, so no sun shadows).
+
+Open: in two Windows runs of this path on the RX 9060 XT the picture had strips of noise and choppy
+motion until another window appeared over the game. Three later runs did not show it. Cause unknown.
+
+Not tested: Adreno (an arm64 handheld has a weaker CPU, so the first wait may be much longer), Intel,
+the episodes in Windows.
 
 ## Minimap line at 1080p (2026-12-07, issue #5)
 
