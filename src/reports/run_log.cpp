@@ -1,6 +1,7 @@
 #include "run_log.h"
 
 #include <build_id.h>
+#include <os/file_writer.h>
 #include <user/config.h>
 #include <user/paths.h>
 
@@ -434,13 +435,15 @@ void RunLog::Write(std::string_view line)
     if (g_folder.empty())
         return;
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
-    const std::string text = fmt::format("{:9.3f} {}\n", seconds, Scrub(std::string(line)));
-
-    std::lock_guard lock(g_mutex);
-    if (g_written + text.size() > kPart)
-        NextPart();
-    WriteAll(g_file, text.data(), text.size());
-    g_written += text.size();
+    os::file_writer::Queue(fmt::format("{:9.3f} {}", seconds, line), [](const std::string& record)
+    {
+        const std::string text = Scrub(record) + "\n";
+        std::lock_guard lock(g_mutex);
+        if (g_written + text.size() > kPart)
+            NextPart();
+        WriteAll(g_file, text.data(), text.size());
+        g_written += text.size();
+    });
 }
 
 void RunLog::WriteSystem()

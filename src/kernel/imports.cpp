@@ -33,6 +33,7 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include <hid/hid.h>
 #include <user/paths.h>
 #include <os/logger.h>
+#include <os/file_writer.h>
 #include <gpu/command_processor.h>
 #include <apu/xma_hw.h>
 
@@ -3183,7 +3184,7 @@ static bool StreamLogEnabled()
     if (!s_switch && s_checkedSecond.exchange(second) != second)
     {
         std::error_code ec;
-        s_live = std::filesystem::exists(Debug::Live("stream_log"), ec);
+        s_live = Debug::LiveExists("stream_log");
     }
     return s_switch || s_live;
 }
@@ -5918,6 +5919,6 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
         }
         LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{}", stack);
     }
-    std::fflush(stdout);
+    os::file_writer::Flush();
     std::abort();
 }

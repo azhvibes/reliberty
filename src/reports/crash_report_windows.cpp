@@ -2,6 +2,8 @@
 #include "crash_writer.h"
 #include "run_log.h"
 
+#include <os/file_writer.h>
+
 #include <atomic>
 #include <csignal>
 #include <dbghelp.h>
@@ -212,6 +214,7 @@ namespace
     DWORD WINAPI TextThread(void*)
     {
         WaitForSingleObject(g_textWanted, INFINITE);
+        os::file_writer::Flush(); // what led to the crash
         g_report = CreateFileW(g_reportPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         WriteText();
         SetEvent(g_textDone);

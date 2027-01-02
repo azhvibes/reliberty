@@ -238,7 +238,7 @@ namespace
 
     void ReadMode()
     {
-        if (!Debug::kEnabled)
+        if (!Debug::LiveExists("display_sync"))
             return;
 
         std::ifstream file(Debug::Live("display_sync"));

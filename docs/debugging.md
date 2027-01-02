@@ -39,7 +39,8 @@ looks the names up in it, so nothing of the player's build is needed. Names are 
 are inlined into their callers, and functions without a symbol show as the one before them with a large
 offset.
 
-**How it works** (`src/reports/`). `run_log.cpp` is the folder and the log, `crash_report_*.cpp` the
+**How it works** (`src/reports/`). `run_log.cpp` is the folder and the log, whose lines the file writer's
+thread writes (`src/os/file_writer.h`); a crash waits for it, 2 s at most. `crash_report_*.cpp` are the
 handlers. They run in a broken process: no allocation, no locks where it can be helped, and each part of
 the report written before the next is tried. On Linux it is a signal handler on a stack of its own, with a
 15 s limit; then the default action follows (a core dump where the system keeps them). On Windows the
@@ -91,8 +92,7 @@ XENOS_FRAME_SUMMARY = true
 | `BOUNDS_NO_CLEAR_ARRAY` | keep the freed child array pointer in the BoundsStore slot (old behaviour; the patched path clears slot+48 after the destroy, so a repeated unload cannot walk the freed array; A/B for issue #21) |
 | `NO_TRAFFIC[=all]` | no moving cars or pedestrians (the game's density multipliers forced to 0 every frame), so recorded drives replay the same way; parked cars stay unless `all`. Live: `no_traffic` (content `all` for parked cars too) |
 | `NO_PIPELINE_PRECOMPILE` | do not compile the pipelines recorded in `pipelines.bin` (user folder) at startup: every pipeline is compiled on the render thread at its first draw (old behaviour, A/B for issue #88). New pipelines are still recorded. The `pipelines:` line of the frame stats shows how many were new, how many came precompiled, and the time compiling took on the render thread |
-| `NO_SHADER_PRECOMPILE` | do not compile the shader cache up front, and do not hold the window open while `pipelines.bin` compiles. On NVIDIA with fast pipeline-library linking the game otherwise compiles every cached shader (and then links the recorded pipelines) before the guest starts; without fast linking it waits there for `pipelines.bin` |
-| `FORCE_SHADER_PRECOMPILE` | run that shader compile before the guest starts even when the GPU is not NVIDIA, if the driver advertises fast pipeline-library linking. Times the path on RADV. After gameplay, the `pipelines:` frame-stats line is the check: render-thread compile time near zero means the link was cheap; several milliseconds per new pipeline means fast linking is not fast on that driver |
+| `NO_SHADER_PRECOMPILE` | do not compile the shader cache up front, and do not hold the window open while `pipelines.bin` compiles. When the driver advertises fast pipeline-library linking, the game otherwise compiles every cached shader (and then links the recorded pipelines) before the guest starts; without it NVIDIA waits there for `pipelines.bin`, and other GPUs compile that in the background. After gameplay, the `pipelines:` frame-stats line is the check: render-thread compile time near zero means the link was cheap; several milliseconds per new pipeline means fast linking is not fast on that driver |
 | `XENOS_NO_TEXTURE_EVICTION` | keep every fetched texture cached forever (old behaviour; overflows the 32768-entry descriptor table after ~20 minutes) |
 | `XENOS_QUAD_QUARTER` | old quad-list / triangle-fan index count (only the first quarter of every quad list drawn), A/B |
 | `XENOS_KEEP_BOUND_TEXTURES` | old texture binding cache: slots unchanged since an earlier frame stay null (reflections black while still), A/B |
@@ -165,7 +165,9 @@ into `<debug dir>/captures/<date-time>/`:
 | `frame-reflection.ppm` | the reflection map |
 | `reliberty.log` | the log up to that point, with a full draw trace of the captured frame (search for `capture N`) |
 
-Dev builds always write the log to `<debug dir>/reliberty.log` as well. Another key can be set
+Dev builds always write the log to `<debug dir>/reliberty.log` as well. Lines are
+written by a thread of their own, in order; `[Disk] held up a write for N ms` means a slow disk, not a
+slow game. Another key can be set
 with `[Debug] CAPTURE_KEY = "<SDL key name>"` (e.g. `"F10"`). On a handheld, map a spare button
 (L4/R4) to the key, e.g. in Steam Input. `CAPTURE_AT=<s,...>` takes the same capture at
 fixed times for scripted tests.
@@ -173,7 +175,8 @@ fixed times for scripted tests.
 ## Live files
 
 While a dev build runs, files in its debug directory trigger actions; outputs are written there
-too.
+too. New files are noticed within 50 ms. In code use `Debug::LiveExists` or `Debug::OpenLive`, not the
+file system: it can hold up a frame (`docs/engine-notes.md`, "A freeze every 30 seconds").
 
 | File | Action |
 |---|---|

@@ -14,6 +14,7 @@
 // first used), e.g. `touch ~/.local/share/reliberty/debug/screenshot` writes screenshot.ppm there.
 // See docs/debugging.md for the full list.
 
+#include <cstdio>
 #include <filesystem>
 
 namespace Debug
@@ -27,10 +28,19 @@ namespace Debug
     // Path of live file <name> in the runtime directory (created on first use).
     std::filesystem::path Live(const char* name);
     const std::filesystem::path& LiveDirectory();
+
+    // For triggers looked at while the game runs, often in every frame: whether live file <name> is
+    // there, and the file opened for reading (nullptr if not). A thread of their own lists the
+    // directory every 50 ms, so without the file the caller never touches the disk, which can hold
+    // it up for 0.2 s (docs/engine-notes.md, "A freeze every 30 seconds").
+    bool LiveExists(const char* name);
+    FILE* OpenLive(const char* name);
 #else
     inline constexpr bool kEnabled = false;
     inline constexpr const char* Get(const char*) { return nullptr; }
     inline std::filesystem::path Live(const char*) { return {}; }
     inline const std::filesystem::path& LiveDirectory() { static const std::filesystem::path empty; return empty; }
+    inline constexpr bool LiveExists(const char*) { return false; }
+    inline constexpr FILE* OpenLive(const char*) { return nullptr; }
 #endif
 }

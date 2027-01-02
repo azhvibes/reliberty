@@ -9,6 +9,7 @@
 
 #include <debugging/debug_options.h>
 #include <os/logger.h>
+#include <os/file_writer.h>
 #include <os/process.h>
 #include <reports/crash_report.h>
 #include <ui/menu_kit.h>
@@ -756,6 +757,7 @@ int main(int argc, char* argv[])
             {
                 SDL_DestroyWindow(g_window);
                 const int code = WaitForGame();
+                os::file_writer::Flush();
                 std::_Exit(code);
             }
             g_starting = false;
@@ -765,6 +767,7 @@ int main(int argc, char* argv[])
     }
     SDL_DestroyWindow(g_window);
     SDL_Quit();
+    os::file_writer::Flush();
     fflush(nullptr);
     std::_Exit(0); // the pictures may still be loading
 }

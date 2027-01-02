@@ -41,6 +41,7 @@ crash() {
     for i in $(seq 15); do pgrep -f "^$run/reliberty --crash-report" > /dev/null || break; sleep 1; done
     if pkill -9 -f "^$run/reliberty --crash-report"; then echo "FAIL $kind: the crash window outlived its display"; return 1; fi
     grep -q 'GPU: ' "$(dirname "$report")/log.txt" || { echo "FAIL $kind: no GPU in the log"; return 1; }
+    grep -q "Crash test: $kind, the last line" "$(dirname "$report")/log.txt" || { echo "FAIL $kind: the log lost the lines before the crash"; return 1; }
     if grep -qi -- "$HOME" "$(dirname "$report")"/*.txt; then echo "FAIL $kind: the home folder is in the texts"; return 1; fi
     echo "ok   $kind: $report"
 }

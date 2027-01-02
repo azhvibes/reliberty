@@ -66,6 +66,8 @@ namespace MenuKit
 
         void Fill(const Rect& rect, ImU32 color, float radius = 0.0f) const;
         void Frame(const Rect& rect, ImU32 color, float thickness, float radius = 0.0f) const;
+        // Half circles as its ends, on whole pixels: Fill rounds a thin bar less. At least a dot wide.
+        void Bar(const Rect& rect, ImU32 color) const;
         void Dot(float centerX, float centerY, float diameter, ImU32 color) const;
         // A triangle pointing along (dx, dy), its tip `size` from its base.
         void Arrow(float centerX, float centerY, float dx, float dy, float size, ImU32 color) const;

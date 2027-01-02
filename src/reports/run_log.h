@@ -27,7 +27,7 @@ namespace RunLog
     // The newest folder of any game made at or after `since`; empty if there is none.
     std::filesystem::path FindRun(std::chrono::system_clock::time_point since);
 
-    // One line, without its line break.
+    // One line, without its line break. The file writer's thread writes it (os/file_writer.h).
     void Write(std::string_view line);
 
     // Whether stderr goes only to the log (Windows, started without a console or redirection).

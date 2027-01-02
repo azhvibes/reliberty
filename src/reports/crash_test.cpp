@@ -2,6 +2,7 @@
 
 #ifdef RELIBERTY_DEBUG_TOOLS
 #include <stdexcept>
+#include <os/logger.h>
 
 // At the end of a stack overflow's every call, so that it is not turned into a loop.
 static volatile int g_sink;
@@ -17,6 +18,8 @@ static volatile int g_sink;
 
 void CrashReport::PollTest()
 {
+    if (!Debug::LiveExists("crash"))
+        return;
     std::string kind;
     {
         std::ifstream in(Debug::Live("crash"));
@@ -25,6 +28,10 @@ void CrashReport::PollTest()
     }
     std::error_code ec;
     std::filesystem::remove(Debug::Live("crash"), ec);
+    // More than the file writer's thread has written by the time of the crash: none may be lost.
+    for (int i = 0; i < 2000; i++)
+        LOGFN("Crash test: line {}", i);
+    LOGFN("Crash test: {}, the last line", kind);
     if (kind == "segv")
         *reinterpret_cast<volatile int*>(uintptr_t(0x10)) = 1;
     else if (kind == "null-call")

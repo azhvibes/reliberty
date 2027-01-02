@@ -944,7 +944,8 @@ namespace
             {
                 lastCaptureCheck = now;
                 std::error_code ec;
-                if (g_captureState == CaptureState::Idle && std::filesystem::remove(Debug::Live("capture").c_str(), ec))
+                if (g_captureState == CaptureState::Idle && Debug::LiveExists("capture") &&
+                    std::filesystem::remove(Debug::Live("capture").c_str(), ec))
                 {
                     g_captureState = CaptureState::Armed;
                     LOG_IMPL(Utility, "GpuCP", "Frame capture armed");

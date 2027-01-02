@@ -2,6 +2,7 @@
 #include "crash_writer.h"
 #include "run_log.h"
 
+#include <os/file_writer.h>
 #include <os/process.h>
 
 #include <atomic>
@@ -310,6 +311,8 @@ namespace
         sigaddset(&alarmOnly, SIGALRM);
         pthread_sigmask(SIG_UNBLOCK, &alarmOnly, nullptr);
         alarm(15);
+
+        os::file_writer::Flush(); // what led to the crash
 
         if (g_reportPath[0] != '\0')
             g_report = open(g_reportPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);

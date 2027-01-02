@@ -5,6 +5,7 @@
 #include "xdm.h"
 #include <game_info.h>
 #include <cpu/ppc_context.h>
+#include <os/logger.h>
 
 // Guest memory layout:
 //   0x00020000 - 0x7FC00000  virtual heap (o1heap)
@@ -107,9 +108,9 @@ void* Heap::AllocPhysical(size_t size, size_t alignment)
         if (now - physicalLastReport > std::chrono::seconds(15))
         {
             physicalLastReport = now;
-            std::fprintf(stderr, "[Heap] physical: %u MB in use, %llu allocs, %llu frees, %llu unknown frees\n",
-                uint32_t(physicalInUse >> 20), (unsigned long long)physicalAllocCount,
-                (unsigned long long)physicalFreeCount, (unsigned long long)physicalFreeMisses);
+            // Through the log, not stderr: a slow disk must not hold up the thread that allocates.
+            LOGF_IMPL(Utility, "Heap", "physical: {} MB in use, {} allocs, {} frees, {} unknown frees",
+                physicalInUse >> 20, physicalAllocCount, physicalFreeCount, physicalFreeMisses);
             std::unordered_map<uint32_t, std::pair<uint64_t, uint32_t>> byCaller;
             for (auto& [offset, requested] : physicalRequested)
             {
@@ -120,8 +121,7 @@ void* Heap::AllocPhysical(size_t size, size_t alignment)
             std::vector<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>> sorted(byCaller.begin(), byCaller.end());
             std::sort(sorted.begin(), sorted.end(), [](auto& a, auto& b) { return a.second.first > b.second.first; });
             for (size_t i = 0; i < sorted.size() && i < 4; i++)
-                std::fprintf(stderr, "[Heap]   0x%08X: %llu KB / %u\n", sorted[i].first,
-                    (unsigned long long)(sorted[i].second.first >> 10), sorted[i].second.second);
+                LOGF_IMPL(Utility, "Heap", "  0x{:08X}: {} KB / {}", sorted[i].first, sorted[i].second.first >> 10, sorted[i].second.second);
         }
         return g_memory.Translate(PhysicalBase + start);
     }
