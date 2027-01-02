@@ -296,13 +296,18 @@ namespace XenosBridge
         return surface;
     }
 
+    static uint64_t DepthSurfaceKey()
+    {
+        return (1ull << 63) | (uint64_t(Reg(RB_DEPTH_INFO) & 0xFFF) << 32) | (Reg(RB_SURFACE_INFO) & 0x3FFF);
+    }
+
     static GuestSurface* GetDepthSurface()
     {
         const uint32_t pitch = Reg(RB_SURFACE_INFO) & 0x3FFF;
         const uint32_t info = Reg(RB_DEPTH_INFO);
         if (pitch == 0)
             return nullptr;
-        const uint64_t key = (1ull << 63) | (uint64_t(info & 0xFFF) << 32) | pitch;
+        const uint64_t key = DepthSurfaceKey();
         auto& surface = g_surfaces[key];
         if (surface == nullptr)
         {
@@ -3529,6 +3534,7 @@ namespace XenosBridge
         bool foliagePrepass; // alpha-tested foliage: depth first, then colour with early depth (g_foliagePrepass)
         uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
         bool shadowFilter; float shadowBias; // sun shadow compares (g_ShadowFilter, g_ShadowBias)
+        float shadowRotation; // turns their kernel (g_ShadowRotation), see ShadowRotation
         float rasterScale; // 0: the scene's resolution scale. The sun shadow pass uses the map's own scale.
     };
 
@@ -3945,6 +3951,7 @@ namespace XenosBridge
                 SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[slot], 1.0f);
         SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.shadowFilter, args.shadowFilter ? 1u : 0u);
         SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.shadowBias, args.shadowBias);
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.shadowRotation, args.shadowRotation);
 
         FlushRenderStateForRenderThread();
 
@@ -5150,6 +5157,26 @@ namespace XenosBridge
     // and shadow_bias, the PCF depth bias, override it). Updated at each swap.
     static bool g_shadowFiltering = true;
     static float g_shadowBias = 0.0f;
+    static bool g_shadowRotate = true; // dev: live file shadow_rotate, 0 leaves the kernel as the game has it
+    // The angle the sun shadow kernel is turned by in this draw, on top of the game's own (shadowRotate
+    // in shader_common.h). The game's depends on the pixel only and alternates between two nearly opposite
+    // ones from column to column: shadow edges showed it as a comb, which temporal AA kept, because
+    // the jitter moves the scene and not the pattern. One angle for each of the jitter's phases averages it
+    // out, and repeats with them, which the test for what only repeats (xenos_taa_ps) needs. Odd phases are
+    // half a turn from even ones: those follow each other, so that two frames already cancel the
+    // comb where the history is short (moving cars, people). Only what is accumulated: the draws into
+    // the scene before its composite.
+    static float ShadowRotation()
+    {
+        if (!g_shadowRotate || !g_temporalAA || g_taaLastFrame + 1 != g_frameIndex)
+            return 0.0f;
+        // Looked up, not GetDepthSurface: that one creates a surface, and not every draw here binds one.
+        const auto depth = g_surfaces.find(DepthSurfaceKey());
+        if (depth == g_surfaces.end() || depth->second != g_taaSceneDepth)
+            return 0.0f;
+        const uint32_t phase = TaaPhase();
+        return std::numbers::pi_v<float> * (float(phase & 1) + 0.25f * float(phase >> 1));
+    }
 
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
     // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):
@@ -6554,6 +6581,7 @@ namespace XenosBridge
         args.profilePs = nullPixelShader ? "null" : ps && ps->shaderCacheEntry ? ps->shaderCacheEntry->filename : "?";
         args.shadowFilter = g_shadowFiltering;
         args.shadowBias = g_shadowBias;
+        args.shadowRotation = ShadowRotation();
         args.rasterScale = shadowRasterScale;
         args.primitiveType = info.primitiveType;
         args.vertexCount = info.count;
@@ -8047,6 +8075,14 @@ void Video::XenosSwap()
                 int v = 0;
                 if (fscanf(f, "%d", &v) == 1)
                     filtering = v != 0;
+                fclose(f);
+            }
+            XenosBridge::g_shadowRotate = true;
+            if (FILE* f = Debug::OpenLive("shadow_rotate"))
+            {
+                int v = 1;
+                if (fscanf(f, "%d", &v) == 1)
+                    XenosBridge::g_shadowRotate = v != 0;
                 fclose(f);
             }
             static float s_loggedMapScale = 0.0f;

@@ -2886,3 +2886,29 @@ Single frames of 130-230 ms on a Windows machine, otherwise at a steady 60 fps, 
 - **Still on the calling thread:** the few `fprintf(stderr, ...)` lines (at the start and on errors), a live file
   that stays there (`frame_timeline`, `taa`, ...), and the game's own files: opened when it loads, not seen in the walk.
 - **Compare one run at a time:** two at once shared the GPU and made the fixed build look slower (31 against 21 ms).
+
+## A comb on sun shadow edges with temporal AA (2027-01-02)
+
+Every other pixel column differed along sun shadow edges, subtle at normal size, on every GPU. In v0.10.0 temporal AA hid it.
+
+- **Cause.** The sun passes (and the 53 forward-lit shaders with the same code) turn their four taps by an angle taken from
+  the pixel's position, `3 * x + 7.137 * y` radians. 3 is nearly pi, and opposite taps have different radii (4, 3,
+  1, 2 parts at 90 degree steps), so neighbouring columns sample opposite sides. The jitter moves the scene and not the pattern,
+  so accumulating raw frames keeps it, and sharpening makes it stronger.
+- **Why v0.10.0 hid it.** It took the whole screen for a character (see "Temporal anti-aliasing took the whole screen for a
+  character") and blended the 3x3-filtered frame everywhere. With `taa_dynamic -1` it shows the comb as well.
+- **Fix.** While temporal AA accumulates, `SHADOW_ROTATE` (`shader_common.h`, put before the compares by `patchShadowCompares`)
+  turns the taps further, by an angle for each of the jitter's eight phases (`ShadowRotation`, `g_ShadowRotation` at
+  412). Their centre is `(x + 2w) / 3`. The same phase always has the same angle, so the test for what only repeats still holds.
+  Odd phases are half a turn from even ones, so that two frames in a row already cancel most of it. `xenos_taa_ps` is unchanged.
+  Draws that are not accumulated (temporal AA off, other depth surfaces, after the composite) keep the game's angle.
+- **Measured** at 1x, strength of the column pattern on the road at `900.19 -503.89 15.09`, heading 283.7, 12:00 (mean, 95th percentile):
+  v0.10.0 0.54 and 2.4, before 0.91 and 4.8, now 0.43 and 1.9; without temporal AA 1.0 and 5.0.
+- **What temporal AA had to keep**, kernel turning against not, in the same build (live file), at 1x: distant facades up the street,
+  camera still, 0.08-0.10 levels a frame either way; rifle held with a flash every 8 frames, pixels over 40 levels off in
+  the worst frame 29 against 37 at night and 27 against 31 by day; the lit taxi crossing 14.9 against 15.0 such pixels a
+  frame by day, 57 against 52 at night, with other traffic around it.
+- **Price.** Walking in the el-train's shade flickers about 8 % more (three walks: 3.5, 3.0, 4.1 levels a frame on the
+  4 % of pixels with the most contrast, against 3.2, 2.9, 3.8; raw frames 13-15). Turning there: 2.32 against 2.30.
+- **Cost.** None: the sun pass takes 0.49 ms at 1x either way (laptop iGPU, Radeon, Phoenix).
+- **Switch:** live file `shadow_rotate`, 0 for the game's angle.

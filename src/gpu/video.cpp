@@ -12,6 +12,7 @@
 #include <game_info.h>
 #include <cpu/guest_thread.h>
 #include <chrono>
+#include <numbers>
 #include <condition_variable>
 #include <deque>
 #include <cstdint>
@@ -207,7 +208,8 @@ struct SharedConstants
     // compares, 1 bilinear PCF, with this depth bias.
     uint32_t shadowFilter = 0;
     float shadowBias = 0.0f;
-    float padding0[1]{};
+    // Turns the sun shadow kernel, radians (g_ShadowRotation, offset 412), see ShadowRotation.
+    float shadowRotation = 0.0f;
     // Host texels per guest texel of the texture bound to each fetch constant (0-15 pixel, 16-19
     // vertex shader): the resolution scale for resolve textures, 1 for textures from memory.
     // Texture fetch offsets are in guest texels (g_FetchScale, offset 416).
@@ -221,6 +223,7 @@ static_assert(offsetof(SharedConstants, colorExpBias) == 384);
 static_assert(offsetof(SharedConstants, pixelPositionScale) == 400);
 static_assert(offsetof(SharedConstants, shadowFilter) == 404);
 static_assert(offsetof(SharedConstants, shadowBias) == 408);
+static_assert(offsetof(SharedConstants, shadowRotation) == 412);
 static_assert(offsetof(SharedConstants, fetchScale) == 416);
 static_assert(offsetof(SharedConstants, interpolantShift) == 496);
 

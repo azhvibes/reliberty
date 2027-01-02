@@ -15,7 +15,7 @@ index 7c4b433..63c2196 100644
  {
      HRESULT hr = DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&dxcCompiler));
 diff --git a/XenosRecomp/main.cpp b/XenosRecomp/main.cpp
-index a8b87a6..74bfc60 100644
+index a8b87a6..0ceb6a9 100644
 --- a/XenosRecomp/main.cpp
 +++ b/XenosRecomp/main.cpp
 @@ -1,5 +1,7 @@
@@ -26,7 +26,7 @@ index a8b87a6..74bfc60 100644
  #include <thread>
  
  #include "shader.h"
-@@ -36,20 +38,69 @@ struct RecompiledShader
+@@ -36,20 +38,80 @@ struct RecompiledShader
      std::vector<uint8_t> spirv;
      std::vector<uint8_t> air;
      uint32_t specConstantsMask = 0;
@@ -42,6 +42,10 @@ index a8b87a6..74bfc60 100644
 +// after the fetches. So the fetches only keep their coordinates, and the compare becomes four
 +// SHADOW_PCF calls (shader_common.h), which filter or not depending on g_ShadowFilter. Shaders
 +// that use the sampler differently are left alone.
++//
++// The taps lie at 90 degree steps around one centre, at radii of 4, 3, 1 and 2 parts (x, y,
++// z, w), turned by an angle taken from the pixel's position alone: 3 radians a column and 7.14 a row.
++// SHADOW_ROTATE turns them further by g_ShadowRotation, so that temporal AA averages the pattern out.
 +static void patchShadowCompares(std::string& out, const std::string& name)
 +{
 +    static const std::regex fetch(
@@ -72,7 +76,14 @@ index a8b87a6..74bfc60 100644
 +    for (char c : std::string("xyzw"))
 +        call += fmt::format("{}SHADOW_PCF(gShadowZSamplerDir_Texture2DDescriptorIndex, gShadowZSamplerDir_SamplerDescriptorIndex, g_ShadowCoord_{}, {})",
 +            call.empty() ? "" : ", ", c, ref);
-+    out = prefix + target + ".xyzw = float4(" + call + ");" + suffix;
++    // The radii; the order of the taps is the same in every shader that has them.
++    std::string rotate;
++    if (out.find("0x3B19999A") != std::string::npos && out.find("0x3A19999A") != std::string::npos &&
++        out.find("0x3A99999A") != std::string::npos && out.find("0x3AE66667") != std::string::npos)
++        rotate = "SHADOW_ROTATE(g_ShadowCoord_x, g_ShadowCoord_y, g_ShadowCoord_z, g_ShadowCoord_w);\n\t";
++    else
++        fmt::println("XenosRecomp: unknown sun shadow kernel in {}, not rotated", name);
++    out = prefix + rotate + target + ".xyzw = float4(" + call + ");" + suffix;
 +    out = std::regex_replace(out, fetch, "g_ShadowCoord_$2 = $3;");
 +    const std::string locals = "float texLod = 0.0;";
 +    const size_t at = out.find(locals);
@@ -98,7 +109,7 @@ index a8b87a6..74bfc60 100644
      assert(shader.dxil != nullptr);
      assert(*(reinterpret_cast<uint32_t *>(shader.dxil->GetBufferPointer()) + 1) != 0 && "DXIL was not signed properly!");
  #endif
-@@ -59,7 +110,14 @@ void recompileShader(RecompiledShader& shader, const std::string_view include, s
+@@ -59,7 +121,14 @@ void recompileShader(RecompiledShader& shader, const std::string_view include, s
  #endif
  
      IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true);
@@ -114,7 +125,7 @@ index a8b87a6..74bfc60 100644
  
      bool result = smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), shader.spirv, smolv::kEncodeFlagStripDebugInfo);
      assert(result);
-@@ -185,7 +243,7 @@ int main(int argc, char** argv)
+@@ -185,7 +254,7 @@ int main(int argc, char** argv)
                          shaderHash = shaderQueue.front();
                          shaderQueue.pop_front();
                      }
@@ -123,7 +134,7 @@ index a8b87a6..74bfc60 100644
                  }
              });
          }
-@@ -204,8 +262,15 @@ int main(int argc, char** argv)
+@@ -204,8 +273,15 @@ int main(int argc, char** argv)
          std::vector<uint8_t> spirv;
          std::vector<uint8_t> air;
  
@@ -139,7 +150,7 @@ index a8b87a6..74bfc60 100644
              const std::string& fullFilename = shaderFilenames[hash];
              std::string filename = fullFilename;
              size_t shaderPos = filename.find("shader");
-@@ -281,7 +346,8 @@ int main(int argc, char** argv)
+@@ -281,7 +357,8 @@ int main(int argc, char** argv)
  
          f.println("const size_t g_spirvCacheCompressedSize = {};", spirvCompressed.size());
          f.println("const size_t g_spirvCacheDecompressedSize = {};", spirv.size());
@@ -150,7 +161,7 @@ index a8b87a6..74bfc60 100644
          writeAllBytes(output, f.out.data(), f.out.size());
      }
 diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
-index e54c999..a8a763d 100644
+index e54c999..8aee8f0 100644
 --- a/XenosRecomp/shader_common.h
 +++ b/XenosRecomp/shader_common.h
 @@ -4,6 +4,23 @@
@@ -177,7 +188,7 @@ index e54c999..a8a763d 100644
  #ifdef UNLEASHED_RECOMP
      #define SPEC_CONSTANT_BICUBIC_GI_FILTER (1 << 2)
      #define SPEC_CONSTANT_ALPHA_TO_COVERAGE (1 << 3)
-@@ -38,6 +55,17 @@ struct PushConstants
+@@ -38,6 +55,19 @@ struct PushConstants
  #define g_ClipPlane                vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 288)
  #define g_ClipPlaneEnabled         vk::RawBufferLoad<bool>(g_PushConstants.SharedConstants + 304)
  #define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 308)
@@ -188,6 +199,8 @@ index e54c999..a8a763d 100644
 +// Sun shadow filter (see shadowPcf): 0 the game's point compares, 1 bilinear PCF; and its depth bias.
 +#define g_ShadowFilter             vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 404)
 +#define g_ShadowBias               vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 408)
++// Turns the sun shadow kernel (see shadowRotate), radians; 0: as the game has it.
++#define g_ShadowRotation           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 412)
 +// Host texels per guest texel of the texture at fetch constant i (resolution scale for resolves).
 +#define g_FetchScale(i)            vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 416 + 4 * (i))
 +// Pixel shader interpolant shift in host pixels (the guest half-pixel offset beyond half a host pixel).
@@ -195,7 +208,7 @@ index e54c999..a8a763d 100644
  
  [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
  
-@@ -74,6 +102,14 @@ struct PushConstants
+@@ -74,6 +104,15 @@ struct PushConstants
  #define g_ClipPlane (*(reinterpret_cast<device float4*>(g_PushConstants.SharedConstants + 288)))
  #define g_ClipPlaneEnabled (*(reinterpret_cast<device bool*>(g_PushConstants.SharedConstants + 304)))
  #define g_AlphaThreshold (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 308)))
@@ -203,6 +216,7 @@ index e54c999..a8a763d 100644
 +#define g_PixelPositionScale (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 400)))
 +#define g_ShadowFilter (*(reinterpret_cast<device uint*>(g_PushConstants.SharedConstants + 404)))
 +#define g_ShadowBias (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 408)))
++#define g_ShadowRotation (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 412)))
 +#define g_FetchScale(i) (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 416 + 4 * (i))))
 +#define g_InterpolantShift (*(reinterpret_cast<device float2*>(g_PushConstants.SharedConstants + 496)))
 +#define ddx dfdx
@@ -210,7 +224,7 @@ index e54c999..a8a763d 100644
  
  #else
  
-@@ -87,7 +123,16 @@ struct PushConstants
+@@ -87,7 +126,17 @@ struct PushConstants
      float2 g_HalfPixelOffset : packoffset(c17.z); \
      float4 g_ClipPlane : packoffset(c18.x); \
      bool g_ClipPlaneEnabled : packoffset(c19.x); \
@@ -220,6 +234,7 @@ index e54c999..a8a763d 100644
 +    float g_PixelPositionScale : packoffset(c25.x); \
 +    uint g_ShadowFilter : packoffset(c25.y); \
 +    float g_ShadowBias : packoffset(c25.z); \
++    float g_ShadowRotation : packoffset(c25.w); \
 +    float4 g_FetchScaleVector[5] : packoffset(c26); \
 +    float2 g_InterpolantShift : packoffset(c31.x);
 +
@@ -228,7 +243,7 @@ index e54c999..a8a763d 100644
  
  uint g_SpecConstants();
  
-@@ -279,26 +324,78 @@ uint3 getTexture2DArrayDimensions(Texture2DArray<float4> texture)
+@@ -279,26 +328,78 @@ uint3 getTexture2DArrayDimensions(Texture2DArray<float4> texture)
      return dimensions.xyz;
  }
  
@@ -310,10 +325,33 @@ index e54c999..a8a763d 100644
  float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-@@ -465,6 +562,59 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
+@@ -465,6 +566,82 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
  
  #endif
  
++// Turns the four taps of the sun shadow kernel by angle around their centre. x and w lie on opposite
++// sides of it, x twice as far away. The game turns the kernel by 3 radians from one pixel column to
++// the next, nearly half a turn, so every other column of a shadow's edge samples the opposite side.
++// The pattern is fixed to the screen: temporal AA cannot average it out unless the kernel turns
++// with the frames as well.
++#ifdef __air__
++void shadowRotate(thread float2& x, thread float2& y, thread float2& z, thread float2& w, float angle)
++#else
++void shadowRotate(inout float2 x, inout float2 y, inout float2 z, inout float2 w, float angle)
++#endif
++{
++    if (angle == 0.0)
++        return;
++    float2 center = (x + 2.0 * w) / 3.0;
++    float s = sin(angle), c = cos(angle);
++    float2 dx = x - center, dy = y - center, dz = z - center, dw = w - center;
++    x = center + float2(dx.x * c - dx.y * s, dx.x * s + dx.y * c);
++    y = center + float2(dy.x * c - dy.y * s, dy.x * s + dy.y * c);
++    z = center + float2(dz.x * c - dz.y * s, dz.x * s + dz.y * c);
++    w = center + float2(dw.x * c - dw.y * s, dw.x * s + dw.y * c);
++}
++#define SHADOW_ROTATE(x, y, z, w) shadowRotate(x, y, z, w, g_ShadowRotation)
++
 +// Sun shadow map compare (GTA IV's deferred_lighting sun passes, see ShaderRecompiler's shadow
 +// patch): the fraction of the map at texCoord that is at or beyond ref (lit). The game compares
 +// one point-sampled texel per tap; with g_ShadowFilter it is the bilinear blend of the compares of
